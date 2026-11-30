@@ -12,6 +12,8 @@ import { makeConsentLog } from '../server/consent-log.js';
 
 const STORY = 'Утром убежал кофе, днём полчаса искали ключи, вечером соседи принесли пирог.';
 const tmpFile = async () => path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'titry-consent-')), 'data', 'consent.jsonl');
+// Ждать условия по реальному времени до 5 с: отметки отзыва пишутся без ожидания, а перед записью идёт ввод-вывод журнала.
+const until = async (ok) => { for (const end = Date.now() + 5000; !(await ok()) && Date.now() < end;) await new Promise((r) => setTimeout(r, 5)); };
 const read = async (file) => (await fs.readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 function bot(consentLog, opts = {}) {
@@ -94,7 +96,7 @@ test('отзыв: /delete и «Нет» после согласия — отме
   await t.consent();
   await t.say('/delete'); // отзыв
   // Отметки отзыва пишутся без ожидания (отказ не задерживается): ждём, пока запись дойдёт до файла.
-  for (let i = 0; i < 100 && (await read(file)).length < 8; i++) await new Promise((r) => setTimeout(r, 5));
+  await until(async () => (await read(file)).length >= 8);
   const rows = (await read(file)).map((r) => `${r.step}:${r.answer}`);
   assert.deepEqual(rows, ['age:yes', 'pd:yes', 'abroad:yes', 'age:withdraw', 'age:yes', 'pd:yes', 'abroad:yes', 'delete:withdraw']);
   const f = bot({ record: async (id, m) => { if (m.answer !== 'yes') throw new Error('диск'); } });
@@ -378,7 +380,7 @@ test('согласился → перезапуск без чата в спис�
   // перезапуск: новый процесс, память пуста, чата нет в списке; журнал тот же
   const b = bot(makeConsentLog(file, { hash: () => 'participant-a' }), { admission: makeAdmission({ allowed: new Set(['1']), perDay: 5, concurrency: 1 }) });
   await b.say('/delete');
-  for (let i = 0; i < 50 && (await read(file)).at(-1).step !== 'delete'; i++) await new Promise((r) => setTimeout(r, 5));
+  await until(async () => (await read(file)).at(-1).step === 'delete');
   assert.equal(`${(await read(file)).at(-1).step}:${(await read(file)).at(-1).answer}`, 'delete:withdraw');
   // повторный /delete — согласия по журналу уже нет, новой строки нет
   const n = (await read(file)).length;
@@ -427,7 +429,7 @@ test('согласие → перезапуск → /start → «Нет» на 6
   await a.consent();
   const b = bot(makeConsentLog(file, { hash: () => 'participant-a' }));
   await b.say('/start'); await b.press('age', 'yes'); await b.press('intro', 'next'); await b.press('pd', 'no');
-  for (let i = 0; i < 50 && (await read(file)).at(-1).answer !== 'withdraw'; i++) await new Promise((r) => setTimeout(r, 5));
+  await until(async () => (await read(file)).at(-1).answer === 'withdraw');
   const last = (await read(file)).at(-1);
   assert.equal(`${last.step}:${last.answer}`, 'pd:withdraw');
 });
