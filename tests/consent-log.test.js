@@ -314,7 +314,9 @@ test('модуль: запись висит дольше предела — но
   await log.record(1, { step: 'age', answer: 'yes', version: 'v' });
   const orig = fs.appendFile; let release = null;
   fs.appendFile = async (...a) => { await new Promise((r) => { release = r; }); return orig(...a); };
-  const held = async () => { for (let i = 0; i < 1000 && !release; i++) await new Promise((r) => setImmediate(r)); const r = release; release = null; assert.ok(r, 'запись дошла до appendFile'); return r; };
+  // Ждём по реальному времени (до 5 с), а не фиксированное число тактов: перед appendFile идут open/stat/read хвоста
+  // (PR 47), под нагрузкой CI они не укладывались в 1000 тактов setImmediate (CI main df68d63).
+  const held = async () => { for (const end = Date.now() + 5000; !release && Date.now() < end;) await new Promise((r) => setTimeout(r, 2)); const r = release; release = null; assert.ok(r, 'запись дошла до appendFile'); return r; };
   try {
     const hung = log.record(1, { step: 'pd', answer: 'yes', version: 'v' });
     const first = await held();
