@@ -4,7 +4,7 @@
 // В обоих случаях каждая строка проверяется по рассказу: без цитаты в рассказе строка в титры не попадает.
 import { safeCode } from './errlog.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameIn, nameInRow, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
+import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameIn, nameInRow, normalize, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
 import { assessRisk, threatSentences, touchesThreat, threatPhrase, threatPronounFilter, validateSafeEpisode, insufficientAfterExclusion, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL } from './safety.js';
 
 // Предел рассказа в знаках; тот же предел действует для рассказа с правками (server/bot.js).
@@ -139,20 +139,28 @@ export function escapeStoryTags(story) {
   return String(story).replace(/<\s*\/?\s*story\s*>/gi, (m) => m.replace('<', '‹').replace('>', '›'));
 }
 
-// Слово-роль рядом с именем в рассказе («подруга Маша», «Петя, мой коллега»): имя в строке заменяется этой ролью
-// (уточнение координатора к PR 51). Роль и её форма — дословно из цитаты строки, род — из слова рассказа.
-const ROLE_WORD = /^(подруг|подружк|коллег|сосед|сестр|брат|бабушк|дедушк|начальни|одноклассни|однокурсни|племянни|сотрудни|учител|тренер|врач|внучк|свекров|девушк|знаком|доч|мам|пап|дяд|тет[яиеюй]$)|^(друг|друга|другу|другом|друге|друзья|друзей|муж|мужа|мужу|мужем|жена|жены|жене|жену|женой|мать|матери|отец|отца|отцу|отцом|сын|сына|сыну|сыном|внук|внука|внуку|внуком|парень|парня|парню|парнем)$/;
+// Слово-роль при имени в рассказе — только с «мой/моя/наш…», чтобы роль точно была этого человека и рассказчика:
+// «моя подруга Тамила», «Глеб, мой коллега,» (уточнение координатора к PR 51). «мама Глеба», «подруга, Тамила пришла»,
+// «с подругой Тамилой» — не роль: строка убирается. Роль и её форма — дословно из цитаты, род — из слова рассказа.
+const ROLE_WORD = new RegExp('^(?:(?:подруг|подружк|коллег|соседк|сестр|бабушк|дедушк|девушк|начальниц|учительниц|племянниц|внучк|тет|дочк|мам|пап|дяд)(?:а|и|е|у|ой|ою)'
+  + '|(?:сосед|брат|начальник|одноклассник|однокурсник|племянник|сотрудник|тренер|врач|внук|друг|муж|сын)(?:|а|у|ом|е)|друзья|друзей|учител(?:ь|я|ю|ем|е)'
+  + '|знаком(?:ый|ая|ого|ой|ому|ым|ую)|мать|матер(?:и|ью)|доч(?:ь|ери|ерью)|от(?:ец|ца|цу|цом|це)|жен(?:а|ы|е|у|ой)|пар(?:ень|ня|ню|нем))$');
 const POSSESSIVE = new Set(['мой', 'моя', 'мое', 'мои', 'моего', 'моей', 'моему', 'мою', 'моим', 'наш', 'наша', 'наше', 'наши', 'нашего', 'нашей', 'нашему', 'нашу', 'нашим']);
 const bare = (t) => t.replace(/^[«"„“(]+|[»"”),.;:!?…]+$/g, '');
-/** Строка модели с именем → та же строка с ролью вместо имени, если роль стоит рядом с именем в цитате; иначе null. */
+/** Строка модели с именем → та же строка с ролью вместо имени, если в цитате «моя подруга Имя» или «Имя, мой коллега»; иначе null. */
 export function roleInsteadOfName(r, names) {
   const toks = String(r.source || '').split(/\s+/).filter((t) => wordsOf(t).length === 1);
   const ws = toks.map((t) => wordsOf(t)[0]);
+  // роль: строчная, без знаков между ней, «мой» и именем (запятые — только вокруг приложения после имени)
+  const isRole = (i) => i >= 0 && i < ws.length && ROLE_WORD.test(ws[i]) && /^[«"„“(]*[а-яё]/.test(toks[i]);
+  const plain = (i) => bare(toks[i]) === toks[i];
   let role = String(r.role || ''), value = String(r.value || '');
   for (let k = 0; k < ws.length; k++) {
     if (!nameIn(ws[k], names) || !wordsOf(`${role} ${value}`).includes(ws[k])) continue;
-    const j = [k - 1, k + 1, POSSESSIVE.has(ws[k + 1]) ? k + 2 : -1].find((i) => i >= 0 && i < ws.length && ROLE_WORD.test(ws[i]));
-    if (j === undefined) return null;
+    const before = k >= 2 && POSSESSIVE.has(ws[k - 2]) && plain(k - 2) && isRole(k - 1) && plain(k - 1) ? k - 1 : -1;
+    const after = /,$/.test(toks[k]) && POSSESSIVE.has(ws[k + 1]) && plain(k + 1) && isRole(k + 2) && (k + 2 === ws.length - 1 || /[,.]$/.test(toks[k + 2])) ? k + 2 : -1;
+    const j = before >= 0 ? before : after;
+    if (j < 0) return null;
     const has = wordsOf(`${role} ${value}`).includes(ws[j]);
     const swap = (text, cap) => text.split(/\s+/).flatMap((t) => (wordsOf(t)[0] === ws[k] && wordsOf(t).length === 1
       ? (has ? [] : [t.replace(bare(t), cap ? bare(toks[j]).charAt(0).toUpperCase() + bare(toks[j]).slice(1) : bare(toks[j]))]) : [t])).join(' ');
@@ -176,12 +184,14 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   const names = otherNames(story);
   if (Array.isArray(raw.names)) for (const n of raw.names) if (typeof n === 'string') wordsOf(n).forEach((w) => names.add(w));
   const named = (...xs) => xs.some((x) => nameIn(x, names));
-  for (let r of raw.rows || []) {
-    // имя → роль, стоящая рядом с ним в рассказе; нет роли — строка с именем отбрасывается ниже
-    if (r && named(r.role, r.value)) r = roleInsteadOfName(r, names) || r;
+  for (const orig of raw.rows || []) {
+    // имя → роль при нём в рассказе («моя подруга Тамила»); нет роли — строка с именем отбрасывается ниже
+    const r = orig && named(orig.role, orig.value) ? roleInsteadOfName(orig, names) || orig : orig;
+    // после замены строка может совпасть с уже взятой: дубль в титры не идёт
+    if (r && rows.some((x) => normalize(`${x.role} — ${x.value}`) === normalize(`${r.role} — ${r.value}`))) { dropped.push(orig); continue; }
     // Слова роли и значения — только из цитаты этой строки, признаки («не», «бы», «если»…) не оторваны.
     if (sourceFound(r.source, story) && rowWordsGrounded(r, story) && !threat(r.role, r.value, r.source) && !threatPhrase(`${r.role || ''} ${r.value || ''}`) && !pronounToThreat(r.source) && !named(r.role, r.value)) rows.push({ role: r.role, value: r.value, source: r.source });
-    else dropped.push(r);
+    else dropped.push(orig);
   }
   // сцена после титров — как строка: слова из её цитаты, признаки не оторваны (PR 13); угроза и словарь угроз,
   // местоимение на человека из угрозы — как у строк (PR 14)
