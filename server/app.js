@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput } from '../engine/episode.js';
+import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelSafetyCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
 import { renderEpisode, ROOT, RENDER_TIMEOUT_MS, renderTimeoutFromEnv, withRenderTimeout } from './render.js';
 import { logError, safeCode } from './errlog.js';
@@ -163,6 +164,7 @@ export function createApp({
   checkRetryMs = RETRY_DELAY_MS,
   gate = makeGate({ check: safetyCheck || ((text) => modelSafetyCheck(text)), hasKey, ledger, retryDelayMs: checkRetryMs }),
   renderTimeoutMs = RENDER_TIMEOUT_MS, // предел активного рендера от старта задачи в слоте (server/render.js)
+  watermark = botMark(''), // метка в кадрах и призыв в конце (TITRY_BOT_HANDLE; запуск передаёт из окружения)
 } = {}) {
   const OUT = path.join(dataDir, 'out');
   const LOG = path.join(dataDir, 'concierge');
@@ -188,6 +190,7 @@ export function createApp({
       provider: hasClaudeCredentials() ? 'claude' : 'manual',
       model: hasClaudeCredentials() ? DEFAULT_MODEL : null,
       help: currentHelp(), // проверено при старте, файл не перечитывается
+      watermark,
     }),
 
     'POST /api/draft': async (req) => {
@@ -270,7 +273,7 @@ export function createApp({
           story,
           outPath: files[0], posterPath: files[1],
           preset: ['preview', 'standard', 'hd'].includes(body.preset) ? body.preset : 'standard',
-          still: !!body.still, watermark: body.watermark ? 'сделано в титрах' : false, signal,
+          still: !!body.still, watermark: body.watermark ? watermark : false, signal,
         }), renderTimeoutMs, { files });
       });
       rendering = job.catch(() => {});
@@ -364,6 +367,8 @@ export function createApp({
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 4173);
+  let watermark;
+  try { watermark = botMark(checkBotHandle(process.env.TITRY_BOT_HANDLE)); } catch (e) { console.error(`Запуск остановлен: ${e.message}`); process.exit(2); }
   // Нет ключа API: при TITRY_RELEASE_REAL_DATA=1 — отказ старта; иначе одна строка в журнал (условие 4).
   try { modelModeAtStart(); } catch (e) {
     logError('model.key', e);
@@ -394,7 +399,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error('Запуск остановлен: не подтверждена очистка роликов прежнего запуска (data/out). Задачи не принимаются.');
     process.exit(3);
   }
-  createApp({ ledger, renderTimeoutMs: renderTimeoutFromEnv() }).listen(port, '127.0.0.1', () => {
+  createApp({ ledger, renderTimeoutMs: renderTimeoutFromEnv(), watermark }).listen(port, '127.0.0.1', () => {
     console.log(`Монтажная: http://127.0.0.1:${port}/`);
     console.log(hasClaudeCredentials() ? `Черновики: Claude (${DEFAULT_MODEL})` : 'Черновики: заготовка без ИИ (ключ ANTHROPIC_API_KEY не задан)');
   });

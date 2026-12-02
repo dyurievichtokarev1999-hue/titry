@@ -129,7 +129,7 @@ function changed() {
 const canvas = $('preview');
 const ctx = canvas.getContext('2d');
 function draw() {
-  drawFrame(ctx, canvas.width, canvas.height, state.episode, state.t, { duration: T.duration, still: $('still').checked, watermark: $('watermark').checked ? 'сделано в титрах' : false });
+  drawFrame(ctx, canvas.width, canvas.height, state.episode, state.t, { duration: T.duration, still: $('still').checked, watermark: $('watermark').checked ? state.watermark : false });
   $('scrub').value = String(Math.round((state.t / T.duration) * 1000));
   const s = Math.floor(state.t);
   $('tc').textContent = `00:${String(s).padStart(2, '0')} / 00:${T.duration}`;
@@ -169,6 +169,7 @@ async function api(path, body) {
 }
 
 api('/api/config').then((c) => {
+  if (c.watermark) { state.watermark = c.watermark; $('watermarkText').textContent = c.watermark; draw(); }
   // textContent: имя модели приходит с сервера, разметка не нужна.
   $('provider').textContent = c.provider === 'claude' ? `черновики: Claude · ${c.model}` : 'черновики: заготовка без ИИ · ключ API не задан';
 }).catch(() => { $('provider').textContent = 'сервер недоступен'; });
