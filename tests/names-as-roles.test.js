@@ -1,0 +1,92 @@
+// Решение 03.12, Н2 «А»: по умолчанию в ролике нет имён других людей — вместо имени роль из слов рассказа.
+// Имя попадает в ролик, только если автор сам впишет его правкой. Рассказы и имена вымышленные.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { otherNames, validateEpisode } from '../engine/episode.js';
+import { SYSTEM_PROMPT, groundDraft, makeDraft } from '../server/draft.js';
+import { TEXT, makeMetrics } from '../server/bot.js';
+import { createBot } from './helpers/consent.js';
+
+const STORY = 'Утром моя подруга Тамила позвонила. Днём я разбирала полку с книгами. Вечером мы с Тамилой пили чай.';
+const ROW_ROLE = { role: 'Подруга', value: 'Тамила позвонила', source: 'моя подруга Тамила позвонила' };
+const ROW_PLAIN = { role: 'Подруга', value: 'позвонила', source: 'моя подруга Тамила позвонила' };
+const ROW_DAY = { role: 'Днём', value: 'разбирала полку с книгами', source: 'Днём я разбирала полку с книгами' };
+const ROW_NAME = { role: 'Вечером', value: 'мы с Тамилой пили чай', source: 'Вечером мы с Тамилой пили чай' };
+
+const clientWith = (raw) => ({ beta: { messages: { create: async () => ({ stop_reason: 'end_turn', model: 'fake', usage: {},
+  content: [{ type: 'text', text: JSON.stringify({ title: 'Полка и чай', genre: 'камерное кино', mood: 'quiet', grammatical_gender: 'unknown', safety_flag: false, post: { text: '', source: '' }, ...raw }) }] }) } } });
+
+test('имена: находятся в середине фразы, формы — как в рассказе', () => {
+  assert.deepEqual([...otherNames(STORY)].sort(), ['тамила', 'тамилой']);
+  // начало фразы — не имя (ограничение записано в shortcut), правки человека не читаются
+  assert.equal(otherNames('Утром пила чай.\n\u0000\nВечером с Тамилой').size, 0);
+});
+
+test('подсказка: имя → роль из рассказа, род не по имени', () => {
+  assert.match(SYSTEM_PROMPT, /вместо имени — кто этот человек рассказчику/);
+  assert.match(SYSTEM_PROMPT, /Род человека не определяй по имени/);
+  assert.match(SYSTEM_PROMPT, /Не угадывай по имени/);
+});
+
+test('проверка строк: строка модели с именем отбрасывается, строка с ролью остаётся', () => {
+  const { episode, dropped } = groundDraft({ title: 'Звонок Тамилы', genre: 'камерное кино', mood: 'quiet', grammatical_gender: 'unknown',
+    rows: [ROW_ROLE, ROW_PLAIN, ROW_DAY, ROW_NAME], post: { text: 'с Тамилой пили чай', source: 'мы с Тамилой пили чай' } }, STORY, { date: '2026-12-03' });
+  assert.deepEqual(episode.rows.map((r) => r.value), ['позвонила', 'разбирала полку с книгами']);
+  assert.equal(dropped.length, 3);
+  assert.equal(episode.post.text, '');
+  assert.equal(episode.title, 'Один день', 'название с именем заменено нейтральным');
+  // род рассказчика — только из её собственных слов («я разбирала»), не по имени подруги
+  assert.equal(episode.gender, 'f');
+  assert.equal(groundDraft({ rows: [ROW_PLAIN, ROW_DAY], mood: 'quiet', grammatical_gender: 'unknown' }, 'Утром моя подруга Тамила позвонила. Днём разбирали полку с книгами.').episode.gender, null);
+});
+
+test('валидатор: имя в строке без выбора автора — ошибка; в строке, вписанной автором, — нет', () => {
+  const ep = { title: 'День', genre: 'камерное кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03', rows: [ROW_DAY, ROW_NAME], post: { text: '', source: '' } };
+  const v = validateEpisode(ep, STORY);
+  assert.ok(v.errors.some((e) => e.kind === 'words:name' && e.row === 1 && /Тамилой/.test(e.msg)));
+  const own = { ...ep, rows: [ROW_DAY, { role: 'Тамила', value: 'позвонила', source: 'Тамила позвонила', own: true }] };
+  assert.ok(!validateEpisode(own, `${STORY}\n\u0000\nТамила позвонила`).errors.some((e) => e.kind === 'words:name'));
+});
+
+test('бот: в ролике роль вместо имени; имя — только после правки автора; метрики без текста рассказа', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-names-'));
+  const sent = [];
+  const tg = { sent, send: async (c, text, extra) => { sent.push({ text, extra }); }, action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from('') };
+  const rendered = [];
+  const render = async (ep, o) => { rendered.push(structuredClone(ep)); await fs.mkdir(path.dirname(o.outPath), { recursive: true }); await fs.writeFile(o.outPath, 'mp4'); return { outPath: o.outPath, duration: 24, seconds: 1 }; };
+  tg.sendVideo = async () => { sent.push({ text: 'video' }); };
+  const errs = [];
+  const origErr = console.error; console.error = (...a) => errs.push(a.join(' '));
+  try {
+    const bot = createBot({ safetyCheck: async () => false, tg, render, metrics: makeMetrics(path.join(dir, 'm.jsonl'), 'salt'),
+      draft: (s, o) => makeDraft(s, { ...o, provider: 'claude', client: clientWith({ rows: [ROW_PLAIN, ROW_DAY, ROW_NAME] }) }) });
+    const chat = { id: 7, type: 'private' };
+    const play = () => [...sent].reverse().find((m) => m.extra?.reply_markup).extra.reply_markup.inline_keyboard[0][0].callback_data;
+    await bot.handleUpdate({ message: { chat, text: '/start' } });
+    await bot.handleUpdate({ message: { chat, text: STORY } });
+    const screen = sent.find((m) => /Похоже на твой день/.test(m.text)).text;
+    assert.ok(screen.includes(TEXT.namesHint), 'на экране черновика сказано, как оставить имя');
+    assert.ok(!/Тамил/.test(screen.replace(TEXT.namesHint, '')), 'в черновике имени нет');
+    await bot.handleUpdate({ callback_query: { id: 'a', data: play(), message: { chat } } });
+    assert.equal(rendered.length, 1);
+    assert.ok(!rendered[0].rows.some((r) => /Тамил/.test(`${r.role} ${r.value}`)), 'без выбора автора имени в ролике нет');
+    assert.ok(rendered[0].rows.some((r) => r.role === 'Подруга'));
+    // автор сам вписывает имя правкой — оно попадает в ролик
+    await bot.handleUpdate({ message: { chat, text: '+ Тамила — позвонила' } });
+    await bot.handleUpdate({ callback_query: { id: 'b', data: play(), message: { chat } } });
+    assert.equal(rendered.length, 2);
+    assert.ok(rendered[1].rows.some((r) => r.role === 'Тамила'));
+    const log = await fs.readFile(path.join(dir, 'm.jsonl'), 'utf8');
+    assert.ok(!/Тамил|полку|подруга/i.test(log), 'ни имя, ни текст рассказа не попадают в метрики');
+    assert.ok(!errs.some((l) => /Тамил|полку/.test(l)), 'и в журнал ошибок');
+  } finally { console.error = origErr; await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('остановка по безопасности не обходится: рассказ с именем и опасностью — экран помощи, без черновика', async () => {
+  const r = await makeDraft('Вечером мы с Тамилой поругались. Я не хочу больше жить.', { provider: 'claude', client: clientWith({ rows: [ROW_PLAIN, ROW_DAY] }) });
+  assert.equal(r.risk.level, 'urgent');
+  assert.equal(r.episode, null);
+});

@@ -4,7 +4,7 @@
 // В обоих случаях каждая строка проверяется по рассказу: без цитаты в рассказе строка в титры не попадает.
 import { safeCode } from './errlog.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
+import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameInRow, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
 import { assessRisk, threatSentences, touchesThreat, threatPhrase, threatPronounFilter, validateSafeEpisode, insufficientAfterExclusion, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL } from './safety.js';
 
 // Предел рассказа в знаках; тот же предел действует для рассказа с правками (server/bot.js).
@@ -35,7 +35,7 @@ export const SYSTEM_PROMPT = `Ты — монтажёр «Титров». Чел
 1. Только факты из рассказа. Не добавляй событий, причин, чувств и выводов, которых человек не называл.
 2. Для каждой строки и для post укажи source — дословную цитату из рассказа (3–12 слов подряд, без изменений), на которой строка основана.
 3. Не пиши глаголы прошедшего времени на «ты»: из «я отправила письмо» — «Письмо — отправила», а не «Ты отправила письмо».
-4. Не приписывай другим людям мотивы. Имена и фамилии не используй: роль бери из слов рассказа о человеке (из «друг позвонил» — «Друг — позвонил»). Если человек назван только по имени, не делай о нём строку.
+4. Не приписывай другим людям мотивы. Имён и фамилий других людей нет ни в строках, ни в post, ни в title и genre: вместо имени — кто этот человек рассказчику, словом из рассказа («подруга», «коллега», «мама», «сосед»): из «моя подруга Аня позвонила» — «Подруга — позвонила». Если такого слова в рассказе нет, строку о человеке не делай: новых слов в строке быть не может. Род человека не определяй по имени — только по словам рассказа.
 5. Никакой морали, советов, благодарности за урок и обязательного позитива. Грустный и злой день можно оставить грустным и злым.
 6. Не используй слова «финал» и «конец».
 7. Если человек сам говорит, что это сарказм или ирония, читай рассказ по его пояснению, а не буквально. Не угадывай сарказм там, где человек его не обозначил.
@@ -146,23 +146,31 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   const threat = (...xs) => xs.some((x) => touchesThreat(x, threats, story));
   // Как у заготовки (разбор 08ead472, согласованность): строка с местоимением на человека из исключённой угрозы.
   const pronounToThreat = threatPronounFilter(story);
+  // Имя другого человека в строке модели — нарушение (решение 03.12, Н2 «А»): строка отбрасывается, как строка без опоры.
+  const names = otherNames(story);
+  const named = (...xs) => xs.some((x) => nameInRow({ role: '', value: x }, names));
+  // Название и жанр модель пишет своими словами и может склонить имя («Звонок Тамилы»): сверка по основе.
+  const stem = (w) => w.slice(0, Math.max(4, w.length - 2));
+  const stems = new Set([...names].map(stem));
+  const namedFree = (x) => wordsOf(x).some((w) => w.length > 3 && stems.has(stem(w)));
   for (const r of raw.rows || []) {
     // Слова роли и значения — только из цитаты этой строки, признаки («не», «бы», «если»…) не оторваны.
-    if (sourceFound(r.source, story) && rowWordsGrounded(r, story) && !threat(r.role, r.value, r.source) && !threatPhrase(`${r.role || ''} ${r.value || ''}`) && !pronounToThreat(r.source)) rows.push({ role: r.role, value: r.value, source: r.source });
+    if (sourceFound(r.source, story) && rowWordsGrounded(r, story) && !threat(r.role, r.value, r.source) && !threatPhrase(`${r.role || ''} ${r.value || ''}`) && !pronounToThreat(r.source) && !named(r.role, r.value)) rows.push({ role: r.role, value: r.value, source: r.source });
     else dropped.push(r);
   }
   // сцена после титров — как строка: слова из её цитаты, признаки не оторваны (PR 13); угроза и словарь угроз,
   // местоимение на человека из угрозы — как у строк (PR 14)
   const post = raw.post && raw.post.text && sourceFound(raw.post.source, story)
     && rowWordProblems({ role: '', value: raw.post.text, source: raw.post.source }, story).length === 0 && !threat(raw.post.text, raw.post.source)
-    && !threatPhrase(raw.post.text) && !pronounToThreat(raw.post.source)
+    && !threatPhrase(raw.post.text) && !pronounToThreat(raw.post.source) && !named(raw.post.text)
     ? { text: raw.post.text, source: raw.post.source } : { text: '', source: '' };
   if (raw.post && raw.post.text && !post.text) dropped.push({ role: 'после титров', ...raw.post });
   const mood = Object.hasOwn(MOODS, raw.mood ?? '') ? raw.mood : 'quiet'; // пустой или неизвестный mood — нейтральный quiet
   const ownGender = detectGender(story);
   const ep = sanitizeEpisode({
     ...blankEpisode({ date, mood, period }),
-    title: threat(raw.title) ? '' : raw.title, genre: threat(raw.genre) ? '' : raw.genre, mood, music: mood,
+    title: threat(raw.title) ? '' : namedFree(raw.title) ? (period === 'year' ? 'Мой год' : 'Один день') : raw.title,
+    genre: threat(raw.genre) ? '' : namedFree(raw.genre) ? MOODS[mood].genre : raw.genre, mood, music: mood,
     // род: только если модель и наш разбор слов человека не противоречат друг другу
     gender: ownGender && (raw.grammatical_gender === 'unknown' || raw.grammatical_gender === ownGender) ? ownGender : null,
     rows: rows.slice(0, 6), post,

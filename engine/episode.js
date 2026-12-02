@@ -572,6 +572,29 @@ export function rowWordProblems(row, story) {
   return problems;
 }
 
+/**
+ * Имена других людей из рассказа (решение 03.12, Н2 «А»): слова с заглавной буквы не в начале фразы и не в начале
+ * чужой реплики. Формы — как в рассказе, после wordsOf. Правки человека не читаются: имя из правки он выбрал сам.
+ * shortcut: имя, которое стоит только в начале фраз, и название места («в Москве») не различаются; если нужно —
+ * словарь имён или разметка модели.
+ */
+export function otherNames(story) {
+  const told = String(story || '').split(EDIT_SEP)[0];
+  const out = new Set();
+  for (const m of told.matchAll(/[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁa-zа-яё]+)?/g)) {
+    const before = told.slice(0, m.index).replace(/[\s«"„“(]+$/, '');
+    if (!before || /[.!?…:\n]$/.test(before) || /[«"„“]\s*$/.test(told.slice(0, m.index))) continue;
+    for (const w of wordsOf(m[0])) out.add(w);
+  }
+  return out;
+}
+
+/** Имя другого человека в строке, которую человек не писал сам (own), или null. */
+export function nameInRow(row, names) {
+  if (!names.size || (row && row.own === true)) return null;
+  return wordsOf(`${String((row && row.role) || '')} ${String((row && row.value) || (row && row.text) || '')}`).find((w) => names.has(w)) || null;
+}
+
 /** Строка годится для титров по словам: роль и значение — из её цитаты, признаки не оторваны. */
 export function rowWordsGrounded(row, story) {
   return wordsOf(row && row.source).length > 0 && String(row.role || '').trim() !== '' && String(row.value || '').trim() !== ''
@@ -686,6 +709,8 @@ export function validateEpisode(ep, story) {
   if (filled.length > LIMITS.rowsMax) errors.push(field('rows', `Не больше ${LIMITS.rowsMax} строк: длинные титры не дочитывают.`));
 
   const texts = [title, genre];
+  // имя другого человека — только в строке, которую человек вписал сам (решение 03.12, Н2 «А»)
+  const names = hasStory ? otherNames(story) : new Set();
   rows.forEach((r, i) => {
     const p = `rows.${i}`;
     const role = String(r.role || '').trim();
@@ -714,6 +739,8 @@ export function validateEpisode(ep, story) {
       }[pr.kind];
       errors.push({ ...field(`${p}.${pr.field}`, msg), kind: `words:${pr.kind}`, row: i, words: pr.words });
     }
+    const name = nameInRow(r, names);
+    if (name) errors.push({ ...field(`${p}.role`, `Строка ${i + 1}: имя «${name[0].toUpperCase()}${name.slice(1)}» попадёт в ролик, только если ты впишешь его своей правкой.`), kind: 'words:name', row: i, words: [name] });
     texts.push(role, value);
   });
 
@@ -737,6 +764,8 @@ export function validateEpisode(ep, story) {
       errors.push({ ...field('post.text', msg), kind: `post:${pr.kind}`, words: pr.words });
     }
   }
+  const postName = postText ? nameInRow(post, names) : null;
+  if (postName) errors.push({ ...field('post.text', `Сцена после титров: имя «${postName[0].toUpperCase()}${postName.slice(1)}» попадёт в ролик, только если ты впишешь его своей правкой.`), kind: 'post:name', words: [postName] });
   texts.push(postText);
 
   const all = texts.join(' \n ');
