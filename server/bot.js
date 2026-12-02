@@ -67,7 +67,7 @@ export const TEXT = {
     '<code>жанр: тихая драма</code>',
     '<code>после: Посуда — до завтра.</code> или <code>после: -</code>',
   ].join('\n'),
-  // Решение 03.12, Н2 «А»: без выбора автора имён других людей в ролике нет. Примеры без рода.
+  // Решение 03.12, Н2 «А»: без выбора автора имён других людей в ролике нет. Род человека не угадывается.
   namesHint: 'Имён других людей в титрах нет: вместо имени — кто это тебе, как в рассказе («подруга», «коллега»). Чтобы оставить имя, впиши строку правкой: <code>+ Имя — что было</code>.',
   noDraft: 'Сначала расскажи о дне: голосом или текстом.',
   fit: 'Хорошо. Ролик можно сохранить или переслать. На сегодня достаточно.',
@@ -253,7 +253,7 @@ export function personMessage(e) {
     case 'words:cut': return `Строка ${n}: в рассказе перед этими словами стоит «не» или похожее слово, без него смысл другой. ${redo}`;
     case 'words:ambiguous': return `Строка ${n}: слово «${e.words[0]}» в рассказе встречается и с «не», и без него. ${redo}`;
     case 'words:empty': return `Строка ${n}: в ней не хватает слов. ${redo}`;
-    case 'words:name': return `${e.msg} ${redo}`;
+    case 'words:name': return `Строка ${n}: «${e.words[0]}» похоже на имя. Имя другого человека попадает в ролик, только если ты впишешь строку сам или сама. ${redo}`;
     case 'words:missing': return `Строка ${n}: слово «${e.words[0]}» не из твоего рассказа. ${redo}`;
     default: return `Строка ${n}: эти слова не складываются из твоего рассказа. ${redo}`;
   }
@@ -585,7 +585,7 @@ export function createBot({
 
   async function showDraft(chatId, s) {
     s.validation = validateSafeEpisode(s.episode, s.story);
-    await tg.send(chatId, draftMessage(s.episode, s.validation, otherNames(s.story).size > 0), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, s.draftId) });
+    await tg.send(chatId, draftMessage(s.episode, s.validation, s.hasNames || otherNames(s.story).size > 0), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, s.draftId) });
   }
 
   // Остановка по безопасности: прежний черновик уничтожается, рассказ запоминается как запрещённый.
@@ -819,6 +819,7 @@ export function createBot({
     // Новый рассказ сразу отменяет прежний черновик: его кнопки больше ничего не запускают.
     s.episode = null;
     s.skeleton = null;
+    s.hasNames = false;
     s.verdict = null;
     s.draftId = (s.draftId || 0) + 1;
     const gen = s.draftId; // поколение: результат ожидания применяется, только если оно всё ещё текущее
@@ -881,7 +882,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
-    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle);
+    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, Boolean(r.hasNames));
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
       if (s.draftId === gen) return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel }, cycle);
@@ -908,6 +909,7 @@ export function createBot({
     else if (r.modelConcern) await tg.send(chatId, modelConcernMessage());
     if (!current()) return;
     s.episode = r.episode;
+    s.hasNames = Boolean(r.hasNames);
     s.verdict = 'ok';
     s.edits = 0;
     s.stage = 'draft';
@@ -928,7 +930,7 @@ export function createBot({
   // Решение владельца 11.11 12:05, п. 4: обычная нехватка у заготовки (insufficient_material) идёт тем же путём
   // и с той же репликой; в метрику — только код причины из закрытого списка.
   // cycle — цикл согласия, в котором пришёл рассказ (из handleStory).
-  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId)) {
+  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId), hasNames = false) {
     // Тот же рассказ сейчас в работе и ещё не остановлен: поздняя остановка (как в ветке !r.episode, at: 'late').
     // Без этого два подряд одинаковых рассказа, у первого из которых проверка вернула true, оставляли человека
     // без карточки помощи: первый ответ устарел, у второго current() уже false из-за safety — оба молча выходили.
@@ -952,8 +954,11 @@ export function createBot({
     // Черновика нет, но человек может написать строки сам (вариант 1): правки ложатся на пустую заготовку эпизода
     // (название, жанр, плёнка — из draftRuleBased, строк нет). Кнопок нет, пока нет черновика.
     s.stage = 'compose';
+    s.hasNames = hasNames;
     s.skeleton = draftRuleBased(story, { date: todayIso(now()), period: s.period }).episode;
     for (const text of insufficientMessages(concern)) await tg.send(chatId, text);
+    // строки модели могли уйти из-за имён: сказать, как вписать имя самому (решение 03.12, Н2 «А»)
+    if (s.hasNames && current()) await tg.send(chatId, TEXT.namesHint, { parse_mode: 'HTML' });
   }
 
   async function doRender(chatId, s) {

@@ -46,7 +46,7 @@ test('проверка строк: строка модели с именем о�
 test('валидатор: имя в строке без выбора автора — ошибка; в строке, вписанной автором, — нет', () => {
   const ep = { title: 'День', genre: 'камерное кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03', rows: [ROW_DAY, ROW_NAME], post: { text: '', source: '' } };
   const v = validateEpisode(ep, STORY);
-  assert.ok(v.errors.some((e) => e.kind === 'words:name' && e.row === 1 && /Тамилой/.test(e.msg)));
+  assert.ok(v.errors.some((e) => e.kind === 'words:name' && e.row === 1 && e.path === 'rows.1.value' && /тамилой» похоже на имя/.test(e.msg)));
   const own = { ...ep, rows: [ROW_DAY, { role: 'Тамила', value: 'позвонила', source: 'Тамила позвонила', own: true }] };
   assert.ok(!validateEpisode(own, `${STORY}\n\u0000\nТамила позвонила`).errors.some((e) => e.kind === 'words:name'));
 });
@@ -89,4 +89,42 @@ test('остановка по безопасности не обходится: 
   const r = await makeDraft('Вечером мы с Тамилой поругались. Я не хочу больше жить.', { provider: 'claude', client: clientWith({ rows: [ROW_PLAIN, ROW_DAY] }) });
   assert.equal(r.risk.level, 'urgent');
   assert.equal(r.episode, null);
+});
+
+test('обходы из разбора: другой падеж, имя в начале фразы, короткое имя в названии, имя от модели', () => {
+  const base = { mood: 'quiet', grammatical_gender: 'unknown' };
+  // «Тамила» в начале фразы, в середине — «Тамилой»: строка с «Тамила» всё равно отбрасывается
+  const s1 = 'Тамила позвонила утром. Вечером с Тамилой пили чай. Днём я разбирала полку с книгами.';
+  const g1 = groundDraft({ ...base, title: 'Звонок Тамилы', genre: 'кино', rows: [{ role: 'Тамила', value: 'позвонила утром', source: 'Тамила позвонила утром' }, ROW_DAY] }, s1);
+  assert.deepEqual(g1.episode.rows.map((r) => r.role), ['Днём']);
+  assert.equal(g1.episode.title, 'Один день');
+  // короткое имя в другом падеже в названии и жанре
+  const s2 = 'Утром позвонила Оля. Вечером пили чай. Днём я разбирала полку с книгами.';
+  const g2 = groundDraft({ ...base, title: 'Оля и чай', genre: 'кино про Олю', rows: [ROW_DAY] }, s2);
+  assert.equal(g2.episode.title, 'Один день');
+  assert.notEqual(g2.episode.genre, 'кино про Олю');
+  // имя только в начале фраз (или рассказ строчными): ловит поле names модели
+  const s3 = 'Глеб не пришёл. Днём я разбирала полку с книгами.';
+  const row3 = { role: 'Глеб', value: 'не пришёл', source: 'Глеб не пришёл' };
+  assert.equal(groundDraft({ ...base, title: 'День', genre: 'кино', rows: [row3, ROW_DAY] }, s3).episode.rows.length, 2, 'без поля names — ограничение shortcut');
+  assert.deepEqual(groundDraft({ ...base, title: 'День', genre: 'кино', names: ['Глеб'], rows: [row3, ROW_DAY] }, s3).episode.rows.map((r) => r.role), ['Днём']);
+  // слово с заглавной после тире реплики и внутри латиницы — не имя
+  assert.equal(otherNames('Вечером он спросил:\n— Привет, как ты? Купила iPhone.').size, 0);
+  // место тоже ловится (зафиксированное поведение): сообщение говорит «похоже на имя», а не «имя»
+  assert.ok(otherNames('Утром ездила в Москву.').has('москву'));
+});
+
+test('бот: строки ушли из-за имён и черновика нет — после реплики нехватки подсказка, как вписать имя', async () => {
+  const sent = [];
+  const tg = { sent, send: async (c, text, extra) => { sent.push({ text, extra }); }, action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from('') };
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-names-'));
+  const bot = createBot({ safetyCheck: async () => false, tg, render: async () => { throw new Error('не должен'); }, metrics: makeMetrics(path.join(dir, 'm.jsonl'), 'salt'),
+    draft: (s, o) => makeDraft(s, { ...o, provider: 'claude', client: clientWith({ rows: [ROW_ROLE, ROW_NAME] }) }) });
+  const chat = { id: 8, type: 'private' };
+  await bot.handleUpdate({ message: { chat, text: '/start' } });
+  await bot.handleUpdate({ message: { chat, text: STORY } });
+  const i = sent.findIndex((m) => m.text.startsWith(TEXT.insufficient));
+  assert.ok(i >= 0);
+  assert.equal(sent[i + 1].text, TEXT.namesHint);
+  await fs.rm(dir, { recursive: true, force: true });
 });

@@ -573,26 +573,40 @@ export function rowWordProblems(row, story) {
 }
 
 /**
- * Имена других людей из рассказа (решение 03.12, Н2 «А»): слова с заглавной буквы не в начале фразы и не в начале
- * чужой реплики. Формы — как в рассказе, после wordsOf. Правки человека не читаются: имя из правки он выбрал сам.
- * shortcut: имя, которое стоит только в начале фраз, и название места («в Москве») не различаются; если нужно —
- * словарь имён или разметка модели.
+ * Имена других людей из рассказа (решение 03.12, Н2 «А»): слова с заглавной буквы не в начале фразы, не после
+ * тире реплики и не в начале чужой реплики. Правки человека не читаются: имя из правки он выбрал сам.
+ * shortcut: имя только в начале фраз или в рассказе строчными здесь не видно — в черновике его добавляет поле names
+ * модели; название места («в Москве») не отличить от имени — нужен словарь, если ложных срабатываний будет много.
  */
 export function otherNames(story) {
   const told = String(story || '').split(EDIT_SEP)[0];
   const out = new Set();
-  for (const m of told.matchAll(/[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁa-zа-яё]+)?/g)) {
-    const before = told.slice(0, m.index).replace(/[\s«"„“(]+$/, '');
-    if (!before || /[.!?…:\n]$/.test(before) || /[«"„“]\s*$/.test(told.slice(0, m.index))) continue;
+  for (const m of told.matchAll(/(?<![\p{L}\d])[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁa-zа-яё]+)?/gu)) {
+    const head = told.slice(0, m.index);
+    const before = head.replace(/[\s«"„“(]+$/, '');
+    if (!before || /[.!?…:\n]$/.test(before) || /(^|\n)\s*[—–-]$/.test(before) || /[«"„“]\s*$/.test(head)) continue;
     for (const w of wordsOf(m[0])) out.add(w);
   }
   return out;
 }
 
+/** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
+const sameName = (w, n) => {
+  if (w.length < 3 || Math.abs(w.length - n.length) > 2) return false;
+  const need = Math.max(2, Math.min(w.length, n.length) - 1);
+  return w.slice(0, need) === n.slice(0, need);
+};
+
+/** Слово-имя в тексте (любой падеж) или null. */
+export function nameIn(text, names) {
+  if (!names.size) return null;
+  return wordsOf(String(text || '')).find((w) => [...names].some((n) => sameName(w, n))) || null;
+}
+
 /** Имя другого человека в строке, которую человек не писал сам (own), или null. */
 export function nameInRow(row, names) {
-  if (!names.size || (row && row.own === true)) return null;
-  return wordsOf(`${String((row && row.role) || '')} ${String((row && row.value) || (row && row.text) || '')}`).find((w) => names.has(w)) || null;
+  if (row && row.own === true) return null;
+  return nameIn(`${String((row && row.role) || '')} ${String((row && row.value) || (row && row.text) || '')}`, names);
 }
 
 /** Строка годится для титров по словам: роль и значение — из её цитаты, признаки не оторваны. */
@@ -740,7 +754,7 @@ export function validateEpisode(ep, story) {
       errors.push({ ...field(`${p}.${pr.field}`, msg), kind: `words:${pr.kind}`, row: i, words: pr.words });
     }
     const name = nameInRow(r, names);
-    if (name) errors.push({ ...field(`${p}.role`, `Строка ${i + 1}: имя «${name[0].toUpperCase()}${name.slice(1)}» попадёт в ролик, только если ты впишешь его своей правкой.`), kind: 'words:name', row: i, words: [name] });
+    if (name) errors.push({ ...field(`${p}.${nameIn(r.role, names) ? 'role' : 'value'}`, `Строка ${i + 1}: «${name}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет строку сам.`), kind: 'words:name', row: i, words: [name] });
     texts.push(role, value);
   });
 
@@ -765,7 +779,7 @@ export function validateEpisode(ep, story) {
     }
   }
   const postName = postText ? nameInRow(post, names) : null;
-  if (postName) errors.push({ ...field('post.text', `Сцена после титров: имя «${postName[0].toUpperCase()}${postName.slice(1)}» попадёт в ролик, только если ты впишешь его своей правкой.`), kind: 'post:name', words: [postName] });
+  if (postName) errors.push({ ...field('post.text', `Сцена после титров: «${postName}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет сцену сам.`), kind: 'post:name', words: [postName] });
   texts.push(postText);
 
   const all = texts.join(' \n ');

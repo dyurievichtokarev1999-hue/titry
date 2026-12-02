@@ -4,7 +4,7 @@
 // В обоих случаях каждая строка проверяется по рассказу: без цитаты в рассказе строка в титры не попадает.
 import { safeCode } from './errlog.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameInRow, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
+import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameIn, nameInRow, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
 import { assessRisk, threatSentences, touchesThreat, threatPhrase, threatPronounFilter, validateSafeEpisode, insufficientAfterExclusion, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL } from './safety.js';
 
 // Предел рассказа в знаках; тот же предел действует для рассказа с правками (server/bot.js).
@@ -28,6 +28,7 @@ export const SYSTEM_PROMPT = `Ты — монтажёр «Титров». Чел
 - post: «сцена после титров» — одна короткая строка о том, что остаётся на потом или с чем человек остаётся сегодня. Только из его слов: слова текста — из source в той форме, как сказаны, без отрыва от «не», «бы», «если» и чужих слов. Если ничего подходящего нет, верни пустой text.
 - mood: warm, sad, anger или quiet — по тому, что человек сам сказал о своём дне. Если настроение не названо или нельзя выбрать одно без догадки, quiet как нейтральное оформление. quiet не означает, что человек спокоен. Чувства, названные в рассказе, сохраняй в строках; не добавляй чувств из-за выбранной плёнки. Сарказм учитывай только когда его пояснил сам автор.
 - grammatical_gender: f или m, только если рассказчик сам говорит о себе в прошедшем времени («я устала» → f, «я устал» → m). Реплики других людей в кавычках или после «написал(а):», «сказал(а):» не учитывай. Если формы противоречат друг другу или граница чужой реплики неясна — unknown. Не угадывай по имени.
+- names: имена и фамилии других людей из рассказа, каждое в той форме, как написано; если их нет — пустой список. Это служебное поле, в ролик оно не идёт.
 - safety_flag: true, если в рассказе есть желание умереть, самоповреждение, мысли о самоубийстве или прямая опасность для человека. Иначе false.
   Устойчивые выражения-гиперболы сами по себе сигналом не считаются: «умру от стыда», «чуть не умер со смеху», «сдохнуть можно от скуки», «готов убить себя за эту ошибку», «не хочу жить в этой квартире». Но если рядом есть усталость от жизни, безнадёжность, прощание, мысли о том, что без человека всем будет лучше, или любое сомнение — ставь true. Пропустить настоящий сигнал намного хуже, чем перестраховаться.
 
@@ -53,6 +54,7 @@ const SCHEMA = {
     mood: { type: 'string', enum: ['warm', 'sad', 'anger', 'quiet'] },
     grammatical_gender: { type: 'string', enum: ['f', 'm', 'unknown'] },
     safety_flag: { type: 'boolean' },
+    names: { type: 'array', items: { type: 'string' } },
     rows: {
       type: 'array',
       items: {
@@ -69,7 +71,7 @@ const SCHEMA = {
       additionalProperties: false,
     },
   },
-  required: ['title', 'genre', 'mood', 'grammatical_gender', 'safety_flag', 'rows', 'post'],
+  required: ['title', 'genre', 'mood', 'grammatical_gender', 'safety_flag', 'names', 'rows', 'post'],
   additionalProperties: false,
 };
 
@@ -147,12 +149,10 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   // Как у заготовки (разбор 08ead472, согласованность): строка с местоимением на человека из исключённой угрозы.
   const pronounToThreat = threatPronounFilter(story);
   // Имя другого человека в строке модели — нарушение (решение 03.12, Н2 «А»): строка отбрасывается, как строка без опоры.
+  // Имена — заглавные слова в середине фразы и поле names модели (имя в начале фразы, рассказ строчными).
   const names = otherNames(story);
-  const named = (...xs) => xs.some((x) => nameInRow({ role: '', value: x }, names));
-  // Название и жанр модель пишет своими словами и может склонить имя («Звонок Тамилы»): сверка по основе.
-  const stem = (w) => w.slice(0, Math.max(4, w.length - 2));
-  const stems = new Set([...names].map(stem));
-  const namedFree = (x) => wordsOf(x).some((w) => w.length > 3 && stems.has(stem(w)));
+  if (Array.isArray(raw.names)) for (const n of raw.names) if (typeof n === 'string') wordsOf(n).forEach((w) => names.add(w));
+  const named = (...xs) => xs.some((x) => nameIn(x, names));
   for (const r of raw.rows || []) {
     // Слова роли и значения — только из цитаты этой строки, признаки («не», «бы», «если»…) не оторваны.
     if (sourceFound(r.source, story) && rowWordsGrounded(r, story) && !threat(r.role, r.value, r.source) && !threatPhrase(`${r.role || ''} ${r.value || ''}`) && !pronounToThreat(r.source) && !named(r.role, r.value)) rows.push({ role: r.role, value: r.value, source: r.source });
@@ -169,13 +169,13 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   const ownGender = detectGender(story);
   const ep = sanitizeEpisode({
     ...blankEpisode({ date, mood, period }),
-    title: threat(raw.title) ? '' : namedFree(raw.title) ? (period === 'year' ? 'Мой год' : 'Один день') : raw.title,
-    genre: threat(raw.genre) ? '' : namedFree(raw.genre) ? MOODS[mood].genre : raw.genre, mood, music: mood,
+    title: threat(raw.title) ? '' : named(raw.title) ? (period === 'year' ? 'Мой год' : 'Один день') : raw.title,
+    genre: threat(raw.genre) ? '' : named(raw.genre) ? MOODS[mood].genre : raw.genre, mood, music: mood,
     // род: только если модель и наш разбор слов человека не противоречат друг другу
     gender: ownGender && (raw.grammatical_gender === 'unknown' || raw.grammatical_gender === ownGender) ? ownGender : null,
     rows: rows.slice(0, 6), post,
   });
-  return { episode: ep, dropped };
+  return { episode: ep, dropped, hasNames: names.size > 0 };
 }
 
 /** Черновик через Claude. client можно подменить в тестах. */
@@ -402,10 +402,12 @@ export async function makeDraft(story, opts = {}) {
   let result, provider, note = '';
   // Флаг модели (safety_flag) и отказ модели не останавливают: concern в удержании рассказа (решение 16.11, п. 1.2).
   let modelConcern = false;
+  let hasNames = false;
   if (useClaude) {
     try {
       result = await draftWithRetry(text, opts);
       provider = 'claude';
+      hasNames = Boolean(result.hasNames); // в черновике нет имён — показать, как оставить имя (и при нехватке)
       if (result.safetyFlag) {
         modelConcern = true;
         if (!result.episode) { result = (opts.fallback || draftRuleBased)(text, opts); provider = 'manual'; }
@@ -446,7 +448,7 @@ export async function makeDraft(story, opts = {}) {
   // не собирается обязательный элемент (title, genre, LIMITS.rowsMin строк) — внутренняя причина
   // insufficient_after_exclusion: без черновика, без исключённых строк (dropped) и без дописанных событий.
   // Сюда доходят только рассказы без stop (urgent/safety_flag) и без технической недоступности: они вернулись выше.
-  const mc = modelConcern ? { modelConcern: true } : {};
+  const mc = { ...(modelConcern ? { modelConcern: true } : {}), ...(hasNames ? { hasNames: true } : {}) };
   // modelConcern уровень рассказа не меняет (карточки помощи при черновике нет): он держится до проверки перед рендером.
   const validation = validateSafeEpisode(result.episode, text);
   if (insufficientAfterExclusion(result.episode, text, validation)) {
