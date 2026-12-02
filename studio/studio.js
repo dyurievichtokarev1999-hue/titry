@@ -1,9 +1,10 @@
 import { MOODS, TRACKS, blankEpisode, todayIso, validateEpisode, episodeToText, sanitizeEpisode } from '/engine/episode.js';
-import { drawFrame, timeline, DEFAULT_DURATION } from '/engine/draw.js';
+import { drawFrame, timeline, DEFAULT_DURATION, DEFAULT_MARK } from '/engine/draw.js';
 
 const $ = (id) => document.getElementById(id);
 const state = {
   episode: blankEpisode(),
+  watermark: DEFAULT_MARK, // метка из /api/config (TITRY_BOT_HANDLE)
   draft: null,          // эпизод в момент получения черновика: для подсчёта правок
   provider: null,
   feedback: null,

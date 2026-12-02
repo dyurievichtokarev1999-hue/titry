@@ -7,15 +7,15 @@ export const DEFAULT_DURATION = 24;
 // Метка ролика (решение Н4 «А», 03.12): имя бота в каждом кадре и призыв в последней сцене.
 // Имени бота пока нет: без него — прежняя подпись и призыв без «@».
 export const DEFAULT_MARK = 'сделано в титрах';
-const CTA_LABEL = 'ТИТРЫ СВОЕГО ДНЯ';
+const CTA_LABEL = { day: 'ТИТРЫ СВОЕГО ДНЯ', year: 'ТИТРЫ СВОЕГО ГОДА' };
 const CTA_NO_HANDLE = 'в Титрах';
 
 /** Имя бота из настройки (TITRY_BOT_HANDLE): '' — не задано; неверное — ошибка с понятным текстом. */
 export function checkBotHandle(raw) {
   const v = String(raw ?? '').trim().replace(/^@/, '');
   if (!v) return '';
-  if (!/^[A-Za-z0-9_]{5,32}$/.test(v)) {
-    throw Object.assign(new Error('TITRY_BOT_HANDLE: имя бота Telegram — 5–32 знака, латиница, цифры и «_», например @example_bot.'), { code: 'bot_handle' });
+  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(v)) {
+    throw Object.assign(new Error('TITRY_BOT_HANDLE: имя бота Telegram — 5–32 знака: латиница, цифры и «_», первая — буква, например @example_bot.'), { code: 'bot_handle' });
   }
   return v;
 }
@@ -307,7 +307,7 @@ function drawPost(ctx, w, h, L, accent, alpha) {
 }
 
 /** Призыв в последней сцене: «@имя» крупно, пока имени нет — без «@». */
-function drawCta(ctx, w, h, s, accent, mark, alpha) {
+function drawCta(ctx, w, h, s, accent, mark, period, alpha) {
   if (alpha <= 0) return;
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -315,7 +315,7 @@ function drawCta(ctx, w, h, s, accent, mark, alpha) {
   ctx.textBaseline = 'alphabetic';
   setFont(ctx, 22 * s, F.mono, 6 * s);
   ctx.fillStyle = accent;
-  ctx.fillText(CTA_LABEL, w / 2, h - 290 * s);
+  ctx.fillText(CTA_LABEL[period] || CTA_LABEL.day, w / 2, h - 290 * s);
   const big = mark.startsWith('@') ? mark : CTA_NO_HANDLE;
   let size = 64 * s;
   setFont(ctx, size, F.display);
@@ -386,7 +386,7 @@ export function drawFrame(ctx, w, h, ep, t, opts = {}) {
   if (opts.watermark) {
     const ctaA = opts.still ? (t >= T.postStart ? 1 : 0)
       : clamp((t - T.postStart) / T.postFadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));
-    drawCta(ctx, w, h, L.s, accent, String(opts.watermark), ctaA);
+    drawCta(ctx, w, h, L.s, accent, String(opts.watermark), ep.period, ctaA);
   }
 
   const chromeA = opts.still ? 1 : clamp(t / T.fadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));

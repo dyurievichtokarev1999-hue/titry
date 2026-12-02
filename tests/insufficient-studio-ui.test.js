@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import * as episode from '../engine/episode.js';
-import { timeline, DEFAULT_DURATION } from '../engine/draw.js';
+import { timeline, DEFAULT_DURATION, DEFAULT_MARK } from '../engine/draw.js';
 import { helpMessage } from '../server/safety.js';
 
 const ex = JSON.parse(await fs.readFile(new URL('../examples/day-quiet.json', import.meta.url), 'utf8'));
@@ -55,7 +55,7 @@ function studio(routes) {
     return { ok: status < 400, status, json: async () => (r?.status ? r.body : r) };
   };
   const ctx = {
-    ...episode, timeline, DEFAULT_DURATION, drawFrame: () => {},
+    ...episode, timeline, DEFAULT_DURATION, DEFAULT_MARK, drawFrame: () => {},
     document: { getElementById: el, createElement: (tag) => new El('', tag), querySelectorAll: () => [] },
     Audio: function Audio() { return new El('audio', 'audio'); },
     fetch, structuredClone, performance, requestAnimationFrame: () => 0, console,

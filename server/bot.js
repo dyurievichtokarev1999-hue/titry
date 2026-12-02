@@ -1724,6 +1724,11 @@ async function main() {
   }
   const tg = telegram(token);
   const me = await tg.call('getMe');
+  // Метка в роликах — только имя этого бота: чужой @username в кадр не попадает.
+  if (watermark.startsWith('@') && watermark.slice(1).toLowerCase() !== String(me.username).toLowerCase()) {
+    console.error(`Запуск остановлен: TITRY_BOT_HANDLE (${watermark}) не совпадает с именем бота @${me.username}.`);
+    process.exit(2);
+  }
   await tg.call('setMyCommands', { commands: [
     { command: 'start', description: 'Как это работает' },
     { command: 'year', description: 'Титры 2026 года' },

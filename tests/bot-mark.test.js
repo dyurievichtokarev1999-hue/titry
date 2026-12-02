@@ -55,10 +55,12 @@ test('призыв — только в последней сцене', () => {
   assert.ok(last.includes('ТИТРЫ СВОЕГО ДНЯ'));
   assert.equal(last.filter((s) => s === mark).length, 2, 'метка в углу и крупно в призыве');
   assert.ok(!textsAt(lastFrame, false).includes('ТИТРЫ СВОЕГО ДНЯ'), 'подпись выключена — призыва нет');
+  const year = []; drawFrame(fakeCtx(year), 720, 1280, { ...ex.episode, period: 'year' }, lastFrame, { watermark: mark });
+  assert.ok(year.includes('ТИТРЫ СВОЕГО ГОДА'), 'ролик за год — призыв про год');
 });
 
 test('неверное имя — отказ с понятной ошибкой', () => {
-  for (const bad of ['abc', 'a'.repeat(33), 'имя_бота', 'bad-name', 'bad name', '@@double_bot']) {
+  for (const bad of ['abc', '12345', '_titry_bot', 'a'.repeat(33), 'имя_бота', 'bad-name', 'bad name', '@@double_bot']) {
     assert.throws(() => checkBotHandle(bad), (e) => e.code === 'bot_handle' && /TITRY_BOT_HANDLE/.test(e.message), bad);
   }
 });
