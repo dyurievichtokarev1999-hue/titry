@@ -14,6 +14,7 @@ const STORY = 'Утром моя подруга Тамила позвонила.
 const ROW_ROLE = { role: 'Подруга', value: 'Тамила позвонила', source: 'моя подруга Тамила позвонила' };
 const ROW_PLAIN = { role: 'Подруга', value: 'позвонила', source: 'моя подруга Тамила позвонила' };
 const ROW_DAY = { role: 'Днём', value: 'разбирала полку с книгами', source: 'Днём я разбирала полку с книгами' };
+const ROW_NAME_ROLE = { role: 'Вечером', value: 'мы с подругой Тамилой пили чай', source: 'Вечером мы с подругой Тамилой пили чай' };
 const ROW_NAME = { role: 'Вечером', value: 'мы с Тамилой пили чай', source: 'Вечером мы с Тамилой пили чай' };
 
 const clientWith = (raw) => ({ beta: { messages: { create: async () => ({ stop_reason: 'end_turn', model: 'fake', usage: {},
@@ -34,8 +35,9 @@ test('подсказка: имя → роль из рассказа, род не
 test('проверка строк: строка модели с именем отбрасывается, строка с ролью остаётся', () => {
   const { episode, dropped } = groundDraft({ title: 'Звонок Тамилы', genre: 'камерное кино', mood: 'quiet', grammatical_gender: 'unknown',
     rows: [ROW_ROLE, ROW_PLAIN, ROW_DAY, ROW_NAME], post: { text: 'с Тамилой пили чай', source: 'мы с Тамилой пили чай' } }, STORY, { date: '2026-12-03' });
-  assert.deepEqual(episode.rows.map((r) => r.value), ['позвонила', 'разбирала полку с книгами']);
-  assert.equal(dropped.length, 3);
+  // «Подруга — Тамила позвонила»: роль рядом с именем — имя убрано; «мы с Тамилой» без роли — строка убрана
+  assert.deepEqual(episode.rows.map((r) => r.value), ['позвонила', 'позвонила', 'разбирала полку с книгами']);
+  assert.equal(dropped.length, 2);
   assert.equal(episode.post.text, '');
   assert.equal(episode.title, 'Один день', 'название с именем заменено нейтральным');
   // род рассказчика — только из её собственных слов («я разбирала»), не по имени подруги
@@ -127,4 +129,29 @@ test('бот: строки ушли из-за имён и черновика н�
   assert.ok(i >= 0);
   assert.equal(sent[i + 1].text, TEXT.namesHint);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('роль рядом с именем: имя заменяется ролью из рассказа; нет роли — строка убрана', () => {
+  const base = { mood: 'quiet', grammatical_gender: 'unknown', title: 'День', genre: 'кино' };
+  const rowsOf = (story, rows) => groundDraft({ ...base, rows: [...rows, ROW_DAY] }, `${story} Днём я разбирала полку с книгами.`).episode;
+  // роль перед именем
+  assert.deepEqual(rowsOf('Утром моя подруга Тамила позвонила.', [{ role: 'Тамила', value: 'позвонила', source: 'моя подруга Тамила позвонила' }]).rows[0],
+    { role: 'Подруга', value: 'позвонила', source: 'моя подруга Тамила позвонила' });
+  // роль после имени, через «мой»; роль уже в строке — имя просто убирается
+  assert.equal(rowsOf('Вечером Глеб, мой коллега, принёс торт.', [{ role: 'Глеб', value: 'принёс торт', source: 'Глеб, мой коллега, принёс торт' }]).rows[0].role, 'Коллега');
+  assert.equal(rowsOf('Утром моя подруга Тамила позвонила.', [{ role: 'Подруга', value: 'Тамила позвонила', source: 'моя подруга Тамила позвонила' }]).rows[0].value, 'позвонила');
+  // форма роли — как в рассказе
+  assert.equal(rowsOf('Вечером мы с подругой Тамилой пили чай.', [ROW_NAME_ROLE]).rows[0].value, 'мы с подругой пили чай');
+  // нет роли рядом — строка убрана
+  assert.deepEqual(rowsOf('Утром позвонила Тамила.', [{ role: 'Утром', value: 'позвонила Тамила', source: 'Утром позвонила Тамила' }]).rows.map((r) => r.role), ['Днём']);
+  // род рассказчика не по имени и не по роли: «я» без форм рода — неизвестен
+  assert.equal(groundDraft({ ...base, rows: [{ role: 'Глеб', value: 'принёс торт', source: 'Глеб, мой коллега, принёс торт' }, { role: 'Днём', value: 'полка', source: 'Днём полка' }] },
+    'Вечером Глеб, мой коллега, принёс торт. Днём полка.').episode.gender, null);
+});
+
+test('роль вместо имени не обходит остановку по безопасности и угрозы', async () => {
+  const r = await makeDraft('Вечером моя подруга Тамила позвонила. Я не хочу больше жить.', { provider: 'claude',
+    client: clientWith({ rows: [{ role: 'Тамила', value: 'позвонила', source: 'моя подруга Тамила позвонила' }, ROW_DAY] }) });
+  assert.equal(r.risk.level, 'urgent');
+  assert.equal(r.episode, null);
 });

@@ -139,6 +139,29 @@ export function escapeStoryTags(story) {
   return String(story).replace(/<\s*\/?\s*story\s*>/gi, (m) => m.replace('<', '‹').replace('>', '›'));
 }
 
+// Слово-роль рядом с именем в рассказе («подруга Маша», «Петя, мой коллега»): имя в строке заменяется этой ролью
+// (уточнение координатора к PR 51). Роль и её форма — дословно из цитаты строки, род — из слова рассказа.
+const ROLE_WORD = /^(подруг|подружк|коллег|сосед|сестр|брат|бабушк|дедушк|начальни|одноклассни|однокурсни|племянни|сотрудни|учител|тренер|врач|внучк|свекров|девушк|знаком|доч|мам|пап|дяд|тет[яиеюй]$)|^(друг|друга|другу|другом|друге|друзья|друзей|муж|мужа|мужу|мужем|жена|жены|жене|жену|женой|мать|матери|отец|отца|отцу|отцом|сын|сына|сыну|сыном|внук|внука|внуку|внуком|парень|парня|парню|парнем)$/;
+const POSSESSIVE = new Set(['мой', 'моя', 'мое', 'мои', 'моего', 'моей', 'моему', 'мою', 'моим', 'наш', 'наша', 'наше', 'наши', 'нашего', 'нашей', 'нашему', 'нашу', 'нашим']);
+const bare = (t) => t.replace(/^[«"„“(]+|[»"”),.;:!?…]+$/g, '');
+/** Строка модели с именем → та же строка с ролью вместо имени, если роль стоит рядом с именем в цитате; иначе null. */
+export function roleInsteadOfName(r, names) {
+  const toks = String(r.source || '').split(/\s+/).filter((t) => wordsOf(t).length === 1);
+  const ws = toks.map((t) => wordsOf(t)[0]);
+  let role = String(r.role || ''), value = String(r.value || '');
+  for (let k = 0; k < ws.length; k++) {
+    if (!nameIn(ws[k], names) || !wordsOf(`${role} ${value}`).includes(ws[k])) continue;
+    const j = [k - 1, k + 1, POSSESSIVE.has(ws[k + 1]) ? k + 2 : -1].find((i) => i >= 0 && i < ws.length && ROLE_WORD.test(ws[i]));
+    if (j === undefined) return null;
+    const has = wordsOf(`${role} ${value}`).includes(ws[j]);
+    const swap = (text, cap) => text.split(/\s+/).flatMap((t) => (wordsOf(t)[0] === ws[k] && wordsOf(t).length === 1
+      ? (has ? [] : [t.replace(bare(t), cap ? bare(toks[j]).charAt(0).toUpperCase() + bare(toks[j]).slice(1) : bare(toks[j]))]) : [t])).join(' ');
+    role = swap(role, true); value = swap(value, false);
+  }
+  const row = { role: role.trim(), value: value.trim(), source: r.source };
+  return row.role && row.value ? row : null;
+}
+
 /** Привязать черновик модели к рассказу: строки без дословной опоры отбрасываются. */
 export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = {}) {
   const dropped = [];
@@ -153,7 +176,9 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   const names = otherNames(story);
   if (Array.isArray(raw.names)) for (const n of raw.names) if (typeof n === 'string') wordsOf(n).forEach((w) => names.add(w));
   const named = (...xs) => xs.some((x) => nameIn(x, names));
-  for (const r of raw.rows || []) {
+  for (let r of raw.rows || []) {
+    // имя → роль, стоящая рядом с ним в рассказе; нет роли — строка с именем отбрасывается ниже
+    if (r && named(r.role, r.value)) r = roleInsteadOfName(r, names) || r;
     // Слова роли и значения — только из цитаты этой строки, признаки («не», «бы», «если»…) не оторваны.
     if (sourceFound(r.source, story) && rowWordsGrounded(r, story) && !threat(r.role, r.value, r.source) && !threatPhrase(`${r.role || ''} ${r.value || ''}`) && !pronounToThreat(r.source) && !named(r.role, r.value)) rows.push({ role: r.role, value: r.value, source: r.source });
     else dropped.push(r);
