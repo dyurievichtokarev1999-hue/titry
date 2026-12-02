@@ -182,6 +182,18 @@ test('конфигурация: ожидание места не больше 30
   assert.equal(admissionFromEnv({ TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_WAIT_MS: '30000' }).waitMs, 30000);
 });
 
+test('конфигурация: потолки Н7 — не больше 1000 рассказов в сутки и 100 одновременных обращений', () => {
+  const base = { TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_CONCURRENCY: '2' };
+  const ok = admissionFromEnv({ ...base, TITRY_STORIES_PER_DAY: '1000', TITRY_MODEL_CONCURRENCY: '100' });
+  assert.equal(ok.perDay, 1000);
+  assert.equal(ok.concurrency, 100);
+  assert.throws(() => admissionFromEnv({ ...base, TITRY_STORIES_PER_DAY: '1001' }), { code: 'admission_config' });
+  assert.throws(() => admissionFromEnv({ ...base, TITRY_MODEL_CONCURRENCY: '101' }), { code: 'admission_config' });
+  // И в открытом режиме, где порог задан сам по себе.
+  assert.throws(() => admissionFromEnv({ TITRY_STORIES_PER_DAY: '1001' }), { code: 'admission_config' });
+  assert.throws(() => admissionFromEnv({ TITRY_MODEL_CONCURRENCY: '101' }), { code: 'admission_config' });
+});
+
 // ponytail-review 3e7df0a, блокер: места заняты — проверка не делалась, ролик не уходит.
 test('места заняты при проверке перед роликом — ролика нет, «очередь заполнена», модель не вызывалась', async () => {
   let release; const gate = new Promise((r) => { release = r; });
