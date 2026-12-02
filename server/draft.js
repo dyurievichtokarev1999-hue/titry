@@ -149,14 +149,15 @@ const POSSESSIVE = new Set(['мой', 'моя', 'мое', 'мои', 'моего'
 const bare = (t) => t.replace(/^[«"„“(]+|[»"”),.;:!?…]+$/g, '');
 /** Строка модели с именем → та же строка с ролью вместо имени, если в цитате «моя подруга Имя» или «Имя, мой коллега»; иначе null. */
 export function roleInsteadOfName(r, names) {
-  const toks = String(r.source || '').split(/\s+/).filter((t) => wordsOf(t).length === 1);
-  const ws = toks.map((t) => wordsOf(t)[0]);
+  // знак отдельным словом («—», «-», «…») остаётся пустым местом и разрывает связку «роль Имя»
+  const toks = String(r.source || '').split(/\s+/).filter(Boolean);
+  const ws = toks.map((t) => { const w = wordsOf(t); return w.length === 1 ? w[0] : ''; });
   // роль: строчная, без знаков между ней, «мой» и именем (запятые — только вокруг приложения после имени)
   const isRole = (i) => i >= 0 && i < ws.length && ROLE_WORD.test(ws[i]) && /^[«"„“(]*[а-яё]/.test(toks[i]);
   const plain = (i) => bare(toks[i]) === toks[i];
   let role = String(r.role || ''), value = String(r.value || '');
   for (let k = 0; k < ws.length; k++) {
-    if (!nameIn(ws[k], names) || !wordsOf(`${role} ${value}`).includes(ws[k])) continue;
+    if (!ws[k] || !nameIn(ws[k], names) || !wordsOf(`${role} ${value}`).includes(ws[k])) continue;
     const before = k >= 2 && POSSESSIVE.has(ws[k - 2]) && plain(k - 2) && isRole(k - 1) && plain(k - 1) ? k - 1 : -1;
     const after = /,$/.test(toks[k]) && POSSESSIVE.has(ws[k + 1]) && plain(k + 1) && isRole(k + 2) && (k + 2 === ws.length - 1 || /[,.]$/.test(toks[k + 2])) ? k + 2 : -1;
     const j = before >= 0 ? before : after;
