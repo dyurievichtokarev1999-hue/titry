@@ -288,3 +288,22 @@ test('конфигурация: общий потолок — в закрыто�
   assert.equal(admissionFromEnv({ TITRY_STORIES_TOTAL_PER_DAY: '5' }).totalPerDay, 5, 'открытый режим — только если задан');
   assert.equal(admissionFromEnv({}), null);
 });
+
+test('общий потолок: два рассказа одновременно на границе — черновик один, второй участник получает «достаточно»', async () => {
+  const t = setup({ limits: { perDay: 10, totalPerDay: 1 } });
+  await Promise.all([t.say(IN, ex.story), t.say(1003, ex.story)]);
+  assert.equal(t.n.draft, 1);
+  assert.equal([IN, 1003].filter((id) => t.texts(id).includes(TEXT.limitReached)).length, 1);
+});
+
+test('общий потолок: не удалось записать счётчик — рассказ не принимается, код в журнал; метки из будущего не держат счётчик', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-adm-'));
+  const a = makeAdmission({ perDay: 10, totalPerDay: 5 }, { now: () => 0, file: path.join(dir, 'нет', 'admission-day.json') });
+  assert.equal(a.take(IN), false, 'закрытый отказ');
+  const file = path.join(dir, 'admission-day.json');
+  const day = 24 * 60 * 60 * 1000;
+  await fs.writeFile(file, JSON.stringify([5 * day, 5 * day])); // часы ушли на 5 суток вперёд и вернулись
+  const b = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => 0, file });
+  assert.ok(b.take(IN), 'будущие метки не считаются');
+  await fs.rm(dir, { recursive: true });
+});

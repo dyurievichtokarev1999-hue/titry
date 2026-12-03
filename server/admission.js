@@ -56,8 +56,8 @@ export function admissionFromEnv(env = process.env) {
   return { allowed, perDay, totalPerDay, concurrency, waitMs };
 }
 
-/** Допуск, предел на участника и общий предел обращений к модели по конфигурации admissionFromEnv. */
 /** Метки общего счётчика из файла: нет файла — пусто; повреждён — ошибка (отказ старта, а не обнуление потолка). */
+// shortcut: пропажа файла неотличима от первого запуска — общий потолок обнуляется (удалять файл — только владельцу).
 function loadTotal(file) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
@@ -67,14 +67,15 @@ function loadTotal(file) {
   return at.map((x) => ({ at: x }));
 }
 
+/** Допуск, предел на участника и общий предел обращений к модели по конфигурации admissionFromEnv. */
 export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay = Infinity, concurrency = Infinity, waitMs = 30000 } = {}, { now = () => Date.now(), file = null } = {}) {
   const taken = new Map(); // номер чата → времена принятых рассказов за окно (только числа)
   let total = totalPerDay !== Infinity && file ? loadTotal(file) : []; // общий счётчик на весь тест (Н7)
-  // Запись: временный файл и rename — после сбоя на диске остаётся прежний целый файл. Ошибка записи — в журнал (код),
-  // предел в памяти продолжает действовать; не сохранится только то, что изменилось после сбоя.
+  // Запись: временный файл и rename — после падения процесса остаётся прежний целый файл (без fsync: пустой файл после
+  // отключения питания даёт отказ старта, а не обнуление). false — записать не удалось, код — в журнал.
   const save = () => {
-    if (!file) return;
-    try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(total.map((x) => x.at))); fs.renameSync(`${file}.tmp`, file); } catch (e) { logError('admission', e); }
+    if (!file) return true;
+    try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(total.map((x) => x.at))); fs.renameSync(`${file}.tmp`, file); return true; } catch (e) { logError('admission', e); return false; }
   };
   let active = 0;
   const waiting = [];
@@ -88,15 +89,19 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
     take(chatId) {
       if (perDay === Infinity && totalPerDay === Infinity) return {};
       const t = now();
-      const fresh = (x) => t - x.at < DAY_MS;
+      const fresh = (x) => Math.abs(t - x.at) < DAY_MS; // метка из будущего (часы ушли вперёд) — не держит счётчик дольше суток
       total = total.filter(fresh);
       const list = perDay === Infinity ? null : (taken.get(chatId) || []).filter(fresh);
       if (list) taken.set(chatId, list);
       // Синхронно: две попытки на границе не могут обе пройти (один процесс, Б-3).
       if (total.length >= totalPerDay || (list && list.length >= perDay)) return false;
       const mark = { at: t };
+      if (totalPerDay !== Infinity) {
+        total.push(mark);
+        // Не записали — рассказ не принимается: иначе перезапуск после сбоя диска молча снял бы часть потолка.
+        if (!save()) { total.pop(); return false; }
+      }
       if (list) list.push(mark);
-      if (totalPerDay !== Infinity) { total.push(mark); save(); }
       return mark;
     },
     /** Вернуть ровно эту отметку: черновика не было (занятые места, сбой модели) — предел не расходуется. */
@@ -121,6 +126,6 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
       }
       try { return await fn(); } finally { if (concurrency !== Infinity) release(); }
     },
-    sweep() { const t = now(); total = total.filter((x) => t - x.at < DAY_MS); for (const [k, v] of taken) if (!v.some((x) => t - x.at < DAY_MS)) taken.delete(k); },
+    sweep() { const t = now(); total = total.filter((x) => Math.abs(t - x.at) < DAY_MS); for (const [k, v] of taken) if (!v.some((x) => t - x.at < DAY_MS)) taken.delete(k); },
   };
 }
