@@ -1,0 +1,147 @@
+{
+  "version": "1.0.0",
+  "generator": "scripts/music-themes.js",
+  "seed": 20261203,
+  "author": "Claude-код, собственный синтез по заданию Саунд-дизайнера GPT v1 (03.12.2026)",
+  "provenance": "Все звуки синтезированы этим скриптом: осцилляторы sine/triangle, огибающие ADSR, шум mulberry32 с seed, фильтры RBJ. Внешних семплов, записей, голоса и чужих мелодий нет.",
+  "license": "assets/audio/LICENSE-themes.txt",
+  "format": {
+    "container": "WAV PCM",
+    "bitsPerSample": 24,
+    "sampleRate": 48000,
+    "channels": 2,
+    "frames": 1152000
+  },
+  "postFrom": 21.6,
+  "themes": {
+    "comedy": {
+      "code": "C",
+      "title": "Не туда положили",
+      "file": "assets/audio/comedy.wav",
+      "sha256": "37f42d7960773a653e089d7bb1e73105dfa80438f0bba54b1b9d6ba9ec0c6adc",
+      "bytes": 6912044,
+      "gain": 0.54,
+      "params": {
+        "bpm": 100,
+        "meter": "4/4",
+        "bars": 10,
+        "key": "D major, пентатоника D–E–F#–A–B",
+        "tuning": "A4=440"
+      },
+      "measured": {
+        "durationSec": 24,
+        "frames": 1152000,
+        "sampleRate": 48000,
+        "channels": 2,
+        "bitsPerSample": 24,
+        "lufsI": -17.95,
+        "truePeakDbtp": -3.7,
+        "lraLu": 11.4,
+        "mono": {
+          "lufsI": -20.97,
+          "truePeakDbtp": -4.18
+        }
+      }
+    },
+    "trailer": {
+      "code": "T",
+      "title": "Сейчас найдётся",
+      "file": "assets/audio/trailer.wav",
+      "sha256": "bb89d9a2cdf7223463f68ad0e6e35d9f16611407203ee498485c2a098d5f23e7",
+      "bytes": 6912044,
+      "gain": 0.415,
+      "params": {
+        "bpm": 80,
+        "meter": "4/4",
+        "bars": 8,
+        "key": "D dorian, основа D–A–C–E",
+        "tuning": "A4=440",
+        "cutAt": 19.5
+      },
+      "measured": {
+        "durationSec": 24,
+        "frames": 1152000,
+        "sampleRate": 48000,
+        "channels": 2,
+        "bitsPerSample": 24,
+        "lufsI": -18.01,
+        "truePeakDbtp": -4.69,
+        "lraLu": 5.9,
+        "mono": {
+          "lufsI": -21.03,
+          "truePeakDbtp": -4.69
+        }
+      }
+    }
+  },
+  "cueMap": {
+    "render": {
+      "titleIn": 0.8,
+      "rollStart": 3.2,
+      "endSceneCenter": 17.8,
+      "blackStart": 19.1,
+      "textGone": 20,
+      "postStart": 20.6,
+      "postFull": 21.3,
+      "fadeOut": 23.5,
+      "end": 24,
+      "audioFadeInUntil": 0.6,
+      "audioFadeOutFrom": 21.4,
+      "audioFadeOutUntil": 23.8
+    },
+    "anchors": [
+      [
+        0,
+        0
+      ],
+      [
+        2.4,
+        3.2
+      ],
+      [
+        20.7,
+        17.8
+      ],
+      [
+        21.6,
+        20.6
+      ],
+      [
+        24,
+        24
+      ]
+    ],
+    "spec": {
+      "C, вступление мелодии": 0.12,
+      "C, начало деталей (такт 2)": 2.4,
+      "C, пропуск ноты (такт 7)": 14.4,
+      "C, тихий D4 (такт 9)": 19.2,
+      "C, конец D4": 20.3,
+      "T, начало восьмых (такт 5)": 12,
+      "T, обрыв": 19.5,
+      "знак «Конец сцены», 1-й тон": 20.7,
+      "post, начало": 21.6,
+      "C, post E5": 21.9,
+      "C, post D5": 22.5,
+      "C, затухание": 23.6,
+      "тишина": 23.8,
+      "знак «Конец сцены», 2-й тон": 21.05
+    },
+    "proposed": {
+      "C, вступление мелодии": 0.16,
+      "C, начало деталей (такт 2)": 3.2,
+      "C, пропуск ноты (такт 7)": 12.774,
+      "C, тихий D4 (такт 9)": 16.603,
+      "C, конец D4": 17.481,
+      "T, начало восьмых (такт 5)": 10.859,
+      "T, обрыв": 16.843,
+      "знак «Конец сцены», 1-й тон": 17.8,
+      "post, начало": 20.6,
+      "C, post E5": 21.025,
+      "C, post D5": 21.875,
+      "C, затухание": 23.433,
+      "тишина": 23.717,
+      "знак «Конец сцены», 2-й тон": 18.15
+    }
+  }
+}
