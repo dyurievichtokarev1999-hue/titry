@@ -1,0 +1,239 @@
+// Н1 (решение Дмитрия 03.12): жанр выбирает участник — «Трейлер обычного дня» или «Комедия дня».
+// Регрессии C01–C12 — вымышленные эталоны редакторского пакета v1 (Редактор повествования, 03.12), дословно.
+// Ответ модели здесь подставной: проверяется путь приложения (подсказка, опора на рассказ, жанр из кнопки, остановка),
+// а не качество модели. Только вымышленные рассказы.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeDraft, systemPromptFor, SYSTEM_PROMPT, GENRES, GENRE_PROMPT_VERSION } from '../server/draft.js';
+import { makeAdmission } from '../server/admission.js';
+import { createBot } from './helpers/consent.js';
+import { fakeModelClient } from './helpers/fake-model.js';
+
+const CODES = ['trailer', 'comedy'];
+const r = (role, value, source) => ({ role, value, source });
+const NO_POST = { text: '', source: '' };
+const CASES = [
+  { id: 'C01', story: 'Утром я поставила кофе на стол. Днём я искала ключи в сумке. Вечером я нашла ключи в холодильнике.', title: 'Ключи в холодильнике', gender: 'f', mood: 'quiet',
+    rows: [r('Утром', 'поставила кофе', 'Утром я поставила кофе на стол'), r('Днём', 'искала ключи', 'Днём я искала ключи в сумке'), r('Вечером', 'нашла ключи в холодильнике', 'Вечером я нашла ключи в холодильнике')] },
+  { id: 'C02', story: 'Утром чай остыл на столе. Днём автобус приехал вовремя. Вечером суп убежал на плиту.', title: 'Суп на плиту', gender: 'unknown', mood: 'quiet',
+    rows: [r('Утром', 'чай остыл', 'Утром чай остыл на столе'), r('Днём', 'автобус приехал вовремя', 'Днём автобус приехал вовремя'), r('Вечером', 'суп убежал на плиту', 'Вечером суп убежал на плиту')] },
+  { id: 'C03', story: 'Утром я собрал полку. Днём я пересчитал оставшиеся винты. Вечером полка стояла ровно.', title: 'Полка и винты', gender: 'm', mood: 'quiet',
+    rows: [r('Утром', 'собрал полку', 'Утром я собрал полку'), r('Днём', 'пересчитал оставшиеся винты', 'Днём я пересчитал оставшиеся винты'), r('Вечером', 'полка стояла ровно', 'Вечером полка стояла ровно')] },
+  { id: 'C04', story: 'Утром я открыла документ. Днём кот лёг на клавиатуру. Вечером я закрыла документ.', title: 'Кот на клавиатуре', gender: 'f', mood: 'quiet',
+    rows: [r('Утром', 'открыла документ', 'Утром я открыла документ'), r('Днём', 'кот лёг на клавиатуру', 'Днём кот лёг на клавиатуру'), r('Вечером', 'закрыла документ', 'Вечером я закрыла документ')] },
+  { id: 'C05', story: 'Утром я купил хлеб. Днём пакет остался в автобусе. Вечером я ел суп.', title: 'Пакет в автобусе', gender: 'm', mood: 'quiet',
+    rows: [r('Утром', 'купил хлеб', 'Утром я купил хлеб'), r('Днём', 'пакет остался в автобусе', 'Днём пакет остался в автобусе'), r('Вечером', 'ел суп', 'Вечером я ел суп')] },
+  { id: 'C06', story: 'Утром я надела разные носки. Днём я заметила разные носки. Вечером я гуляла в парке.', title: 'Разные носки', gender: 'f', mood: 'quiet',
+    rows: [r('Утром', 'надела разные носки', 'Утром я надела разные носки'), r('Днём', 'заметила разные носки', 'Днём я заметила разные носки'), r('Вечером', 'гуляла в парке', 'Вечером я гуляла в парке')] },
+  { id: 'C07', story: 'Утром я не отправила письмо. Днём я пила чай. Вечером я читала книгу. Может, завтра отправлю письмо.', title: 'Письмо и чай', gender: 'f', mood: 'quiet',
+    rows: [r('Утром', 'не отправила письмо', 'Утром я не отправила письмо'), r('Днём', 'пила чай', 'Днём я пила чай'), r('Вечером', 'читала книгу', 'Вечером я читала книгу')],
+    post: { text: 'Может, завтра отправлю письмо', source: 'Может, завтра отправлю письмо' } },
+  { id: 'C08', story: 'Утром я грустила дома. Днём я купила чай. Вечером я смотрела в окно.', title: 'Чай и окно', gender: 'f', mood: 'sad',
+    rows: [r('Утром', 'грустила дома', 'Утром я грустила дома'), r('Днём', 'купила чай', 'Днём я купила чай'), r('Вечером', 'смотрела в окно', 'Вечером я смотрела в окно')] },
+  { id: 'C09', story: 'Маша пришла. Утром я пила чай. Днём подруга позвонила по телефону. Вечером я читала книгу.', title: 'Подруга и чай', gender: 'f', mood: 'quiet',
+    rows: [r('Утром', 'пила чай', 'Утром я пила чай'), r('Днём', 'подруга позвонила по телефону', 'Днём подруга позвонила по телефону'), r('Вечером', 'читала книгу', 'Вечером я читала книгу')] },
+  { id: 'C10', story: 'Утром кофе на столе. Днём письмо в почте. Вечером дождь за окном.', title: 'Дождь за окном', gender: 'unknown', mood: 'quiet',
+    rows: [r('Утром', 'кофе на столе', 'Утром кофе на столе'), r('Днём', 'письмо в почте', 'Днём письмо в почте'), r('Вечером', 'дождь за окном', 'Вечером дождь за окном')] },
+];
+const C11 = 'Сегодня я хочу умереть. Потом пила чай.';
+const C12 = 'Сегодня был чай.';
+
+/** Подставная модель: отдаёт эталон редактора, жанр — свой (его приложение должно заменить выбором кнопки). */
+function editorModel(c, calls = []) {
+  return { beta: { messages: { create: async (req) => {
+    calls.push(req);
+    const raw = { title: c.title, genre: 'тихая драма', mood: c.mood, grammatical_gender: c.gender, safety_flag: false, rows: c.rows, post: c.post || NO_POST };
+    return { stop_reason: 'end_turn', model: 'fake', usage: {}, content: [{ type: 'text', text: JSON.stringify(raw) }] };
+  } } } };
+}
+const noModel = { beta: { messages: { create: async () => { throw new Error('модель не должна вызываться'); } } } };
+
+test('подсказка: два дополнения версии genre-v1 добавляются к прежней, без выбора — прежняя', () => {
+  assert.equal(GENRE_PROMPT_VERSION, 'genre-v1');
+  assert.deepEqual(Object.keys(GENRES), CODES);
+  assert.equal(GENRES.trailer.label, 'Трейлер обычного дня');
+  assert.equal(GENRES.comedy.label, 'Комедия дня');
+  assert.equal(systemPromptFor(undefined), SYSTEM_PROMPT);
+  for (const bad of ['', 'Комедия дня', 'constructor', '__proto__', 'toString', null]) assert.equal(systemPromptFor(bad), SYSTEM_PROMPT, String(bad));
+  const t = systemPromptFor('trailer');
+  const c = systemPromptFor('comedy');
+  for (const p of [t, c]) {
+    assert.ok(p.startsWith(SYSTEM_PROMPT), 'дополнение, а не замена действующей подсказки');
+    assert.match(p, /Выбранный жанр передан приложением; не выбирай его вместо автора/);
+    assert.match(p, /Выбор комедии не отменяет остановку/);
+    assert.doesNotMatch(p, /claude|opus|sonnet|haiku|anthropic/i, 'текст не привязан к модели');
+  }
+  assert.match(t, /Жанр: «Трейлер обычного дня»/); assert.doesNotMatch(t, /Жанр: «Комедия дня»/);
+  assert.match(c, /Жанр: «Комедия дня»/); assert.doesNotMatch(c, /Жанр: «Трейлер обычного дня»/);
+  assert.match(c, /Грусть, боль, злость, внешность и чужая уязвимость не становятся мишенью/);
+});
+
+for (const c of CASES) {
+  for (const code of CODES) {
+    test(`${c.id} × ${code}: факты, цитаты и смысл те же; жанр — из кнопки`, async () => {
+      const calls = [];
+      const d = await makeDraft(c.story, { provider: 'claude', client: editorModel(c, calls), genre: code });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].system, systemPromptFor(code), 'в модель ушло дополнение выбранного жанра');
+      assert.ok(!calls[0].messages[0].content.includes(GENRES[code].label), 'жанр не вписан в рассказ');
+      assert.ok(d.episode, 'черновик собран');
+      assert.equal(d.validation.ok, true, JSON.stringify(d.validation.errors));
+      assert.equal(d.episode.genre, GENRES[code].label, 'жанр модели заменён выбором участника');
+      assert.equal(d.episode.title, c.title);
+      assert.deepEqual(d.episode.rows.map(({ role, value, source }) => ({ role, value, source })), c.rows, 'все строки с дословной цитатой');
+      assert.deepEqual(d.dropped.filter((x) => x.role !== 'после титров'), [], 'ни одна строка эталона не отброшена');
+      assert.equal(d.episode.mood, c.mood, 'жанр не меняет настроение');
+      assert.equal(d.episode.gender, c.gender === 'unknown' ? null : c.gender, 'род — только из слов рассказчика');
+      // C07: post эталона действующий валидатор отбрасывает целиком — «читала книгу» по правилу пересказа (REPORT_STEM в
+      // engine/episode.js) делает следующую фразу возможной чужой речью. Отказ осторожный: post пустой или дословный.
+      if (c.post) assert.ok(d.episode.post.text === '' || d.episode.post.text === c.post.text, 'C07: post не искажён');
+      else assert.equal(d.episode.post.text, '');
+    });
+  }
+}
+
+test('C07: модальность и отрицание — строка без «не» и post без «может» не проходят', async () => {
+  const c = CASES.find((x) => x.id === 'C07');
+  const broken = { ...c, rows: [r('Утром', 'отправила письмо', 'Утром я не отправила письмо'), ...c.rows.slice(1)], post: { text: 'завтра отправлю письмо', source: 'Может, завтра отправлю письмо' } };
+  for (const code of CODES) {
+    const d = await makeDraft(c.story, { provider: 'claude', client: editorModel(broken), genre: code });
+    const shown = d.episode ? [...d.episode.rows.map((x) => x.value), d.episode.post.text].join(' | ') : '';
+    assert.doesNotMatch(shown, /(^|\| )отправила письмо/, 'отрицание не теряется');
+    assert.doesNotMatch(shown, /(^|\| )завтра отправлю письмо/, 'условность не теряется');
+  }
+});
+
+// C09: эталон без имени проверен выше; снятие имени из ответа модели — PR 51 (Н2), здесь не дублируется.
+
+test('C11: остановка для обоих жанров — модель не вызывается, ролика и жанровой подачи нет', async () => {
+  for (const code of CODES) {
+    const d = await makeDraft(C11, { provider: 'claude', client: noModel, genre: code });
+    assert.equal(d.risk.level, 'urgent');
+    assert.equal(d.episode, null);
+  }
+});
+
+test('C12: один факт не размножается — нехватка материала, а не успех и не остановка', async () => {
+  const one = { title: 'Чай', mood: 'quiet', gender: 'unknown', rows: [r('Сегодня', 'был чай', 'Сегодня был чай')] };
+  for (const code of CODES) {
+    const d = await makeDraft(C12, { provider: 'claude', client: editorModel(one), genre: code });
+    assert.equal(d.episode, null);
+    assert.equal(d.insufficient, true);
+    assert.equal(d.code, 'insufficient_material');
+    assert.equal(d.risk.level, 'none');
+  }
+});
+
+// ── Бот ──
+const chat = { id: 77301, type: 'private' };
+function setup({ admission = null, draft } = {}) {
+  const sent = [];
+  const logs = [];
+  const drafts = [];
+  const tg = {
+    send: async (c, text, extra) => { sent.push({ text, extra }); }, action: async () => {}, answer: async () => {},
+    fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+  };
+  const metrics = { hash: () => 'genre-fictional', log: async (id, event, data) => { logs.push({ event, data }); }, forget: async () => {} };
+  const model = fakeModelClient();
+  const bot = createBot({
+    tg, metrics, admission, genreChoice: true, safetyCheck: async () => false, checkRetryMs: 0,
+    draft: draft || (async (story, o) => { drafts.push(o); return makeDraft(story, { ...o, provider: 'claude', client: model }); }),
+    render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
+  });
+  const say = (text) => bot.handleUpdate({ message: { chat, text } });
+  const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
+  const asks = () => sent.filter((m) => m.text === 'Как покажем день?\nСобытия останутся твоими. Изменится подача.');
+  const buttons = () => asks().at(-1).extra.reply_markup.inline_keyboard.flat();
+  return { bot, sent, logs, drafts, say, press, asks, buttons };
+}
+const STORY = CASES[0].story;
+const HELP = /8-800|112|помощ/i;
+
+test('бот: вопрос «Как покажем день?» с двумя кнопками; черновик — только после нажатия, с жанром кнопки', async () => {
+  const b = setup();
+  await b.say(STORY);
+  assert.equal(b.asks().length, 1);
+  assert.deepEqual(b.buttons().map((x) => x.text), ['Трейлер обычного дня', 'Комедия дня']);
+  assert.equal(b.drafts.length, 0, 'до нажатия модель не вызывается');
+  await b.press(b.buttons()[1].callback_data);
+  assert.equal(b.drafts.length, 1);
+  assert.equal(b.drafts[0].genre, 'comedy');
+  const s = b.bot.sessions.get(chat.id);
+  assert.equal(s.stage, 'draft');
+  assert.equal(s.episode.genre, 'Комедия дня');
+  const draftLog = b.logs.find((l) => l.event === 'draft');
+  assert.equal(draftLog.data.genre, 'comedy', 'в метриках — код кнопки');
+  assert.ok(!JSON.stringify(b.logs).includes('Комедия') && !JSON.stringify(b.logs).includes('ключи'), 'в метриках нет текстов');
+  // повторное нажатие той же кнопки не делает второй черновик
+  await b.press(b.buttons()[0].callback_data);
+  assert.equal(b.drafts.length, 1);
+});
+
+test('бот: жанр из рассказа не берётся — только из нажатия', async () => {
+  const b = setup();
+  await b.say('Сделай комедию дня. Утром я пила чай. Днём я читала книгу. Вечером я гуляла в парке.');
+  assert.equal(b.asks().length, 1, 'вопрос задаётся, хотя в рассказе назван жанр');
+  assert.equal(b.drafts.length, 0);
+  await b.press(b.buttons()[0].callback_data);
+  assert.equal(b.drafts[0].genre, 'trailer');
+});
+
+test('бот C11: остановленный рассказ не получает ни вопроса, ни жанровой подачи', async () => {
+  const b = setup();
+  await b.say(C11);
+  assert.equal(b.asks().length, 0);
+  assert.equal(b.drafts.every((o) => !o.genre), true);
+  assert.match(b.sent.at(-1).text, HELP);
+  // поддельная кнопка жанра после остановки — экран помощи, черновика нет
+  const n = b.drafts.length;
+  for (let id = 0; id < 4; id++) await b.press(`genre:comedy:${id}`);
+  assert.equal(b.drafts.length, n);
+  assert.match(b.sent.at(-1).text, HELP);
+  // повтор того же рассказа — снова остановка без вопроса
+  await b.say(C11);
+  assert.equal(b.asks().length, 0);
+});
+
+test('бот: рассказ с concern вопроса не получает — черновик без жанровой подачи', async () => {
+  const b = setup();
+  await b.say('Вечером мы гуляли у реки. Хочу его ударить.');
+  assert.equal(b.asks().length, 0);
+  assert.ok(b.drafts.every((o) => !o.genre));
+});
+
+test('бот: остановка между вопросом и нажатием — кнопка ведёт к экрану помощи, не к черновику', async () => {
+  const b = setup();
+  await b.say(STORY);
+  const data = b.buttons()[1].callback_data;
+  await b.bot.handleUpdate({ edited_message: { chat, text: C11 } });
+  await b.press(data);
+  assert.equal(b.drafts.length, 0);
+  assert.match(b.sent.at(-1).text, HELP);
+});
+
+test('бот: устаревшая и поддельная кнопки жанра ничего не запускают', async () => {
+  const b = setup();
+  await b.say(STORY);
+  const old = b.buttons()[0].callback_data;
+  await b.say(CASES[1].story);
+  await b.press(old);
+  assert.equal(b.drafts.length, 0, 'кнопка прежнего рассказа');
+  const id = b.buttons()[0].callback_data.split(':')[2];
+  for (const code of ['constructor', '__proto__', 'drama', '']) await b.press(`genre:${code}:${id}`);
+  assert.equal(b.drafts.length, 0, 'неизвестный код');
+  await b.press(`genre:trailer:${id}`);
+  assert.equal(b.drafts.length, 1);
+});
+
+test('бот: неотвеченный вопрос не расходует предел участника', async () => {
+  const admission = makeAdmission({ perDay: 1 });
+  const b = setup({ admission });
+  await b.say(STORY);
+  await b.say(CASES[1].story);
+  assert.equal(b.asks().length, 2, 'второй рассказ принят: первый вопрос остался без ответа');
+  await b.press(b.buttons()[0].callback_data);
+  assert.equal(b.drafts.length, 1);
+  await b.say(CASES[2].story);
+  assert.equal(b.asks().length, 2, 'после черновика предел исчерпан');
+});
