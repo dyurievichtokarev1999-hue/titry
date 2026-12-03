@@ -283,6 +283,12 @@ test('основа двухбуквенного имени при любом р�
   // родительный «Яна» закрывает «ян» строчными; дефис не прячет имя
   assert.equal(nameIn('ян и чай', otherNames('Я была у Яна дома.')), 'ян');
   assert.equal(nameIn('Яну-чай', new Set(['яну'])), 'яну');
+  // предложный «Яне»: «ян и чай» — title:name (сомнение — в безопасную сторону, решение 03.12)
+  const sYane = 'Я написала Яне письмо. Днём я читала книгу.';
+  assert.ok(validateEpisode(ep('ян и чай'), sYane).errors.some((e) => e.kind === 'title:name'));
+  // ожидаемая перестраховка: «Лие» в рассказе — частица «ли» в названии тоже считается именем, название заменено
+  assert.equal(groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', title: 'Успею ли', genre: 'кино', rows: [day] },
+    'Я позвонила Лие вечером. Днём я читала книгу.').episode.title, 'Один день');
   // монтажная: /api/render без правки автора не доходит до рендера, own от клиента — не разрешение
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-app-'));
   const calls = [];
