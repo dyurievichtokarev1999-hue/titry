@@ -4,7 +4,9 @@
 // а не качество модели. Только вымышленные рассказы.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeDraft, systemPromptFor, SYSTEM_PROMPT, GENRES, GENRE_PROMPT_VERSION } from '../server/draft.js';
+import fs from 'node:fs/promises';
+import { makeDraft, systemPromptFor, SYSTEM_PROMPT } from '../server/draft.js';
+import { GENRES, GENRE_PROMPT_VERSION, withGenre } from '../server/genre-prompts.js';
 import { makeAdmission } from '../server/admission.js';
 import { createBot } from './helpers/consent.js';
 import { fakeModelClient } from './helpers/fake-model.js';
@@ -48,8 +50,8 @@ function editorModel(c, calls = []) {
 }
 const noModel = { beta: { messages: { create: async () => { throw new Error('модель не должна вызываться'); } } } };
 
-test('подсказка: два дополнения версии genre-v1 добавляются к прежней, без выбора — прежняя', () => {
-  assert.equal(GENRE_PROMPT_VERSION, 'genre-v1');
+test('подсказка: два дополнения версии genre-v2 добавляются к прежней, без выбора — прежняя', () => {
+  assert.equal(GENRE_PROMPT_VERSION, 'genre-v2');
   assert.deepEqual(Object.keys(GENRES), CODES);
   assert.equal(GENRES.trailer.label, 'Трейлер обычного дня');
   assert.equal(GENRES.comedy.label, 'Комедия дня');
@@ -62,10 +64,30 @@ test('подсказка: два дополнения версии genre-v1 до
     assert.match(p, /Выбранный жанр передан приложением; не выбирай его вместо автора/);
     assert.match(p, /Выбор комедии не отменяет остановку/);
     assert.doesNotMatch(p, /claude|opus|sonnet|haiku|anthropic/i, 'текст не привязан к модели');
+    const extra = p.slice(SYSTEM_PROMPT.length);
+    // решение координатора 03.12: в тексте для модели нет ссылок на внутренние документы и процессы — только суть правил
+    assert.doesNotMatch(extra, /Н\d|grounding|журнал|метрик|шаблон|существующ|действующ|сеанс/i, 'внутренние ссылки заменены сутью');
   }
   assert.match(t, /Жанр: «Трейлер обычного дня»/); assert.doesNotMatch(t, /Жанр: «Комедия дня»/);
   assert.match(c, /Жанр: «Комедия дня»/); assert.doesNotMatch(c, /Жанр: «Трейлер обычного дня»/);
   assert.match(c, /Грусть, боль, злость, внешность и чужая уязвимость не становятся мишенью/);
+});
+
+test('C07: та же фраза без «читала» перед ней — сцена после титров дословно, с «Может»', async () => {
+  const c = CASES.find((x) => x.id === 'C07');
+  const story = 'Утром я не отправила письмо. Днём я пила чай. Вечером я гуляла в парке. Может, завтра отправлю письмо.';
+  const rows = [...c.rows.slice(0, 2), r('Вечером', 'гуляла в парке', 'Вечером я гуляла в парке')];
+  for (const code of CODES) {
+    const d = await makeDraft(story, { provider: 'claude', client: editorModel({ ...c, rows }), genre: code });
+    assert.deepEqual(d.episode.post, c.post);
+  }
+});
+
+test('жанровые тексты отделены от кода вызова модели', async () => {
+  const src = await fs.readFile(new URL('../server/genre-prompts.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /^import /m, 'модуль без зависимостей: переносится к другому провайдеру как есть');
+  assert.equal(withGenre('ОСНОВА', 'trailer').startsWith('ОСНОВА\n\n'), true);
+  assert.equal(withGenre('ОСНОВА', 'нет'), 'ОСНОВА');
 });
 
 for (const c of CASES) {
@@ -84,10 +106,10 @@ for (const c of CASES) {
       assert.deepEqual(d.dropped.filter((x) => x.role !== 'после титров'), [], 'ни одна строка эталона не отброшена');
       assert.equal(d.episode.mood, c.mood, 'жанр не меняет настроение');
       assert.equal(d.episode.gender, c.gender === 'unknown' ? null : c.gender, 'род — только из слов рассказчика');
-      // C07: post эталона действующий валидатор отбрасывает целиком — «читала книгу» по правилу пересказа (REPORT_STEM в
-      // engine/episode.js) делает следующую фразу возможной чужой речью. Отказ осторожный: post пустой или дословный.
-      if (c.post) assert.ok(d.episode.post.text === '' || d.episode.post.text === c.post.text, 'C07: post не искажён');
-      else assert.equal(d.episode.post.text, '');
+      // C07 (решение координатора 03.12): сцена после титров берётся только из дословной фразы, которую правило опоры
+      // признаёт словами самого автора; иначе сцены нет. Здесь «читала книгу» по правилу пересказа (REPORT_STEM,
+      // engine/episode.js) делает следующую фразу возможной чужой речью: правило не ослабляется, сцены нет.
+      assert.deepEqual(d.episode.post, NO_POST, c.post ? 'C07: сцены нет — фраза не признана словами автора' : 'сцены нет');
     });
   }
 }
