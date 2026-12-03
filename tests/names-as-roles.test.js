@@ -229,3 +229,24 @@ test('разборы QA-круга: служебные слова и одноб�
   assert.ok(validateEpisode({ ...ep('Тамила и чай'), rows: [ep('').rows[1], ep('').rows[1]] }, story).errors.some((e) => e.kind === 'title:name'));
   assert.ok(!validateEpisode({ ...ep('Тамила и чай'), rows: [ep('').rows[1], ep('').rows[1]] }, `${story}\n\u0000\nТамила и чай`).errors.some((e) => e.kind === 'title:name'));
 });
+
+test('двухбуквенное имя в обе стороны (QA PR 51): «Яну» в рассказе закрывает «Ян», «Ян» закрывает «Яну»', () => {
+  const story = 'Утром я дала Яну чай. Днём я читала книгу.';
+  const day = { role: 'Днём', value: 'читала книгу', source: 'Днём я читала книгу' };
+  const g = groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', names: ['Яну'], title: 'Ян и чай', genre: 'кино', rows: [day] }, story);
+  assert.equal(g.episode.title, 'Один день');
+  const ep = { title: 'Ян и чай', genre: 'кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03', rows: [day, day], post: { text: '', source: '' } };
+  assert.ok(validateEpisode(ep, story).errors.some((e) => e.kind === 'title:name'), 'без правки автора — title:name');
+  // «Яном» ↔ «Ян», «Ян» → «Яну»
+  assert.equal(nameIn('Ян пришёл', new Set(['яном'])), 'ян');
+  assert.equal(nameIn('позвонила Яну', new Set(['ян'])), 'яну');
+  // строки и post: рассказ называет «Яну», строка модели и сцена — «Ян»
+  const s2 = 'Утром я дала Яну чай. Вечером Ян ушёл. Днём я читала книгу.';
+  const g2 = groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', names: ['Яну'], title: 'День', genre: 'кино',
+    rows: [{ role: 'Вечером', value: 'Ян ушёл', source: 'Вечером Ян ушёл' }, day], post: { text: 'Ян ушёл', source: 'Ян ушёл' } }, s2);
+  assert.deepEqual(g2.episode.rows.map((r) => r.role), ['Днём']);
+  assert.equal(g2.episode.post.text, '');
+  // отрицательные пары остаются: «Ли» не ловит «лифт», «лишь»; служебные слова — не имена
+  assert.equal(nameIn('ехала в лифт, лишь устала', new Set(['ли'])), null);
+  assert.equal(nameIn('он и мы', new Set(['ян', 'яну'])), null);
+});

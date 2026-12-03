@@ -597,13 +597,15 @@ export const isNameWord = (w) => w.length >= 2 && !NOT_NAME.has(w);
 /** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
 const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
 /** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
-const sameName = (w, n) => {
+const formOf = (w, n) => {
   if (w === n) return true; // точное совпадение — и для двухбуквенных имён («Ян»)
   if (n.length === 2) return w.startsWith(n) && SHORT_NAME_END.test(w.slice(2));
   if (w.length < 3 || Math.abs(w.length - n.length) > 2) return false;
   const need = Math.max(2, Math.min(w.length, n.length) - 1);
   return w.slice(0, need) === n.slice(0, need);
 };
+// в обе стороны: в рассказе «Яну», в строке «Ян» — и наоборот (QA PR 51)
+const sameName = (w, n) => formOf(w, n) || formOf(n, w);
 
 /** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
 export function nameIn(text, names) {
