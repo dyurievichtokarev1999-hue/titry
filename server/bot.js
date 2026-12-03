@@ -47,6 +47,8 @@ export const TEXT = {
   working: 'Монтирую…',
   // Н1: вопрос о подаче. Тексты редакторского пакета v1 (03.12), приняты Claude 03.12.
   genreAsk: 'Как покажем день?\nСобытия останутся твоими. Изменится подача.',
+  // Тревожное сообщение во время сборки: ролик с призывом не уходит (решение координатора 03.12); без давления.
+  heavyHeld: 'Ролик пока не отправляю. Когда захочешь, нажми «▶ Смотреть титры» ещё раз.',
   rendering: 'Собираю ролик. Обычно это меньше минуты.',
   queue: (n) => `Собираю ролик. Перед тобой в очереди: ${n}.`,
   // ИР-04: очередь заполнена, черновик сохранён. Текст редактора повествования (10.11), дословно.
@@ -1125,6 +1127,11 @@ export function createBot({
         }
         // Сообщение окна, по которому модель не ответила, отменило ролик (Б2, вариант А): ответ уже отправлен.
         if (cancelled()) { if (current()) s.stage = 'draft'; return false; }
+        // Тревожное сообщение за время сборки, а ролик собран с призывом: не отправляем (черновик и ▶ остаются).
+        if (!heavy && (s.heavyFrom || 0) >= myDelivery) {
+          if (current()) { s.stage = 'draft'; await sendSafe(chatId, TEXT.heavyHeld); }
+          return false;
+        }
         return current();
       };
       if (!(await clearToSend())) return;
@@ -1236,7 +1243,11 @@ export function createBot({
         } catch { r = { kind: 'unknown', code: 'error', help: level === 'concern' }; }
       }
       if (r.kind === 'urgent') { s.story = body; s.originalStory = body; applyStop(s); } // запрет — на это сообщение
-      else if (r.kind === 'unknown') {
+      else if (r.kind === 'concern') {
+        // Тревога в окне доставки: рассказ тяжёлый — идущий ролик с призывом не уходит, следующий ▶ соберёт его без призыва.
+        if (s.originalStory || s.story) gate.markConcern(s.scope, s.originalStory || s.story);
+        s.heavyFrom = s.deliveries || 0;
+      } else if (r.kind === 'unknown') {
         // Ролика нет: отменяются все идущие доставки. fresh — отмена новая (иначе «не получилось» уже отправлено).
         r.fresh = !!s.delivering && (s.veto || 0) < (s.deliveries || 0); // ролик уже ушёл — «не получилось» не шлём
         if (r.fresh) s.vetoHelp = r.help; // были ли контакты в ответе об отмене

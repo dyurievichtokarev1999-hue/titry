@@ -423,3 +423,37 @@ test('монтажная: тяжёлый рассказ — без призыв�
     }
   } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
 });
+
+test('бот: тревожное сообщение во время сборки — ролик с призывом не уходит; повторный ▶ — без призыва', async () => {
+  const sent = [];
+  const renders = [];
+  let videos = 0;
+  let release;
+  const tg = {
+    send: async (c, text) => { sent.push(String(text)); }, action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''),
+    sendVideo: async (c, file, extra, { ready } = {}) => { if (!ready || await ready()) videos++; },
+  };
+  const bot = createBot({
+    tg, genreChoice: true, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+    render: async (e, o) => { renders.push({ genre: e.genre, cta: o.cta }); if (renders.length === 1) await new Promise((r) => { release = r; }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
+  });
+  const say = (text) => bot.handleUpdate({ message: { chat, text } });
+  const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
+  await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
+  await press(`genre:comedy:${bot.sessions.get(chat.id).draftId}`);
+  const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
+  while (!release) await new Promise((r) => setImmediate(r));
+  assert.equal(renders[0].cta, true);
+  await say('и хватит'); // тревожное продолжение во время сборки
+  release();
+  await playing;
+  assert.equal(videos, 0, 'ролик с призывом не ушёл');
+  assert.ok(sent.some((t) => t.startsWith('Ролик пока не отправляю')), 'короткая реплика');
+  assert.ok(sent.some((t) => HELP.test(t)), 'блок помощи');
+  await press(`play:${bot.sessions.get(chat.id).draftId}`);
+  assert.equal(renders.length, 2);
+  assert.equal(renders[1].cta, false, 'повторный ▶ — без призыва');
+  assert.notEqual(renders[1].genre, 'Комедия дня', 'и без жанровой подписи');
+  assert.equal(videos, 1);
+});
