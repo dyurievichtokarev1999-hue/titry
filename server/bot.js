@@ -218,8 +218,8 @@ export function applyEdit(ep, cmd) {
       rows[idx].source = cmd.value;
       rows[idx].own = true;
       return null;
-    case 'title': if (!cmd.value) return 'Название не может быть пустым.'; ep.title = cmd.value.slice(0, LIMITS.title); return null;
-    case 'genre': if (!cmd.value) return 'Жанр не может быть пустым.'; ep.genre = cmd.value.slice(0, LIMITS.genre); return null;
+    case 'title': if (!cmd.value) return 'Название не может быть пустым.'; ep.title = cmd.value; return null; // без обрезки, как у строк: длину покажет проверка, а имя из правки сверяется с ней целиком
+    case 'genre': if (!cmd.value) return 'Жанр не может быть пустым.'; ep.genre = cmd.value; return null;
     case 'lead': ep.lead = (cmd.value || 'ты').slice(0, 24); return null;
     case 'post':
       ep.post = cmd.value === '-' || !cmd.value ? { text: '', source: '' } : { text: cmd.value, source: cmd.value, own: true };

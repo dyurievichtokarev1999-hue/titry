@@ -585,13 +585,15 @@ export function otherNames(story) {
     const head = told.slice(0, m.index);
     const before = head.replace(/[\s«"„“(]+$/, '');
     if (!before || /[.!?…:\n]$/.test(before) || /(^|\n)\s*[—–-]$/.test(before) || /[«"„“]\s*$/.test(head)) continue;
-    for (const w of wordsOf(m[0])) out.add(w);
+    for (const w of wordsOf(m[0])) if (isNameWord(w)) out.add(w);
   }
   return out;
 }
 
 /** Служебные слова не бывают именем, даже с заглавной («Но устала», «Он спал»). */
 const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну', 'вот', 'ой', 'ах', 'ох', 'на', 'по', 'за', 'до', 'от', 'из', 'со', 'ко', 'об', 'во', 'то']);
+/** Может ли слово быть именем: не короче двух букв и не служебное. */
+export const isNameWord = (w) => w.length >= 2 && !NOT_NAME.has(w);
 /** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
 const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
 /** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
@@ -605,7 +607,7 @@ const sameName = (w, n) => {
 
 /** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
 export function nameIn(text, names) {
-  const known = [...names].filter((n) => n.length >= 2 && !NOT_NAME.has(n));
+  const known = [...names].filter(isNameWord);
   if (!known.length) return null;
   return wordsOf(String(text || '')).find((w) => known.some((n) => sameName(w, n))) || null;
 }

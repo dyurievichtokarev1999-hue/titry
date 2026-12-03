@@ -4,7 +4,7 @@
 // В обоих случаях каждая строка проверяется по рассказу: без цитаты в рассказе строка в титры не попадает.
 import { safeCode } from './errlog.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, nameIn, nameInRow, normalize, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
+import { LIMITS, MOODS, blankEpisode, cleanInput, detectGender, isMarkerWord, isNameWord, nameIn, nameInRow, normalize, otherNames, rowWordProblems, rowWordsGrounded, sanitizeEpisode, sourceFound, todayIso, validateEpisode, wordsOf } from '../engine/episode.js';
 import { assessRisk, threatSentences, touchesThreat, threatPhrase, threatPronounFilter, validateSafeEpisode, insufficientAfterExclusion, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL } from './safety.js';
 
 // Предел рассказа в знаках; тот же предел действует для рассказа с правками (server/bot.js).
@@ -183,7 +183,7 @@ export function groundDraft(raw, story, { date = todayIso(), period = 'day' } = 
   // Имя другого человека в строке модели — нарушение (решение 03.12, Н2 «А»): строка отбрасывается, как строка без опоры.
   // Имена — заглавные слова в середине фразы и поле names модели (имя в начале фразы, рассказ строчными).
   const names = otherNames(story);
-  if (Array.isArray(raw.names)) for (const n of raw.names) if (typeof n === 'string') wordsOf(n).forEach((w) => names.add(w));
+  if (Array.isArray(raw.names)) for (const n of raw.names) if (typeof n === 'string') wordsOf(n).filter(isNameWord).forEach((w) => names.add(w));
   const named = (...xs) => xs.some((x) => nameIn(x, names));
   for (const orig of raw.rows || []) {
     // имя → роль при нём в рассказе («моя подруга Тамила»); нет роли — строка с именем отбрасывается ниже
