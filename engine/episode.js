@@ -591,7 +591,8 @@ export function otherNames(story) {
 }
 
 /** Служебные слова не бывают именем, даже с заглавной («Но устала», «Он спал»). */
-const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну', 'вот', 'ой', 'ах', 'ох', 'на', 'по', 'за', 'до', 'от', 'из', 'со', 'ко', 'об', 'во', 'то']);
+const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну', 'вот', 'ой', 'ах', 'ох', 'на', 'по', 'за', 'до', 'от', 'из', 'со', 'ко', 'об', 'во', 'то',
+  'бы', 'та', 'те', 'ту', 'уж', 'ей', 'им', 'ад', 'ок', 'уф', 'ай', 'эх', 'ох', 'ух', 'же']);
 /** Может ли слово быть именем: не короче двух букв и не служебное. */
 export const isNameWord = (w) => w.length >= 2 && !NOT_NAME.has(w);
 /** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
@@ -604,14 +605,20 @@ const formOf = (w, n) => {
   const need = Math.max(2, Math.min(w.length, n.length) - 1);
   return w.slice(0, need) === n.slice(0, need);
 };
-// в обе стороны: в рассказе «Яну», в строке «Ян» — и наоборот (QA PR 51)
-const sameName = (w, n) => formOf(w, n) || formOf(n, w);
+// В обе стороны: в рассказе «Яну», в строке «Ян» (QA PR 51). Обратное сравнение для двухбуквенного слова — только
+// если оно написано с заглавной (cap): иначе «ли» ловилось бы при имени «Лия», «та» — при «Тая».
+const sameName = (w, n, cap) => formOf(w, n) || ((w.length > 2 || cap) && formOf(n, w));
 
 /** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
 export function nameIn(text, names) {
   const known = [...names].filter(isNameWord);
   if (!known.length) return null;
-  return wordsOf(String(text || '')).find((w) => known.some((n) => sameName(w, n))) || null;
+  for (const tok of String(text || '').split(/\s+/)) {
+    const cap = /^[^\p{L}]*\p{Lu}/u.test(tok);
+    const w = wordsOf(tok).find((x) => !NOT_NAME.has(x) && known.some((n) => sameName(x, n, cap)));
+    if (w) return w;
+  }
+  return null;
 }
 
 /**
