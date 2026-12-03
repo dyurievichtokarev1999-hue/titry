@@ -1076,6 +1076,9 @@ export function createBot({
     let released = false;
     const release = () => { if (!released) { released = true; waiting--; } }; // место в очереди — до ожидания проверок
     const out = path.join(botTmpDir(), `${metrics.hash(chatId)}-${Date.now()}.mp4`);
+    // Тяжёлый рассказ (флаг модели или локальный concern) — обычные титры: без крупного призыва переслать (решение
+    // координатора 03.12); метка в углу остаётся. Жанровая подпись при флаге модели снята ещё в черновике.
+    const cta = !(gate.hasConcern(s.scope, original) || assessEpisodeRisk(joinEdits(story), ep).level !== 'none');
     const STALE = Symbol('stale');
     let job;
     try {
@@ -1088,7 +1091,7 @@ export function createBot({
         if (!current()) return STALE;
         // Предел активного рендера: отсчёт от старта в слоте; слот свободен только после выхода процесса или SIGKILL.
         slotStart = Date.now();
-        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
+        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, cta, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
       });
       queue = job.catch(() => {});
       const renderFrom = Date.now();

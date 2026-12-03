@@ -182,7 +182,7 @@ function runFfmpeg(args, feed, signal) {
 
 /**
  * Отрендерить эпизод в MP4.
- * options: { story (обязательно), outPath, preset: 'preview'|'standard'|'hd', duration, still, watermark, posterPath, signal }
+ * options: { story (обязательно), outPath, preset: 'preview'|'standard'|'hd', duration, still, watermark, cta, posterPath, signal }
  * signal — AbortSignal задачи (предел активного рендера): кадры перестают подаваться, FFmpeg и страница закрываются,
  * частичные MP4 и постер удаляются.
  * story — опора эпизода: рассказ человека и его собственные правки. Без неё рендер не запускается.
@@ -226,7 +226,7 @@ export async function renderEpisode(ep, options = {}) {
     await page.waitForFunction(() => window.titryReady === true);
     const fontsOk = await page.evaluate(([e, o]) => window.titrySetup(e, o), [ep, {
       width: preset.width, height: preset.height, fps: preset.fps, quality: preset.quality,
-      duration: T.duration, still: !!options.still, watermark: options.watermark ?? false,
+      duration: T.duration, still: !!options.still, watermark: options.watermark ?? false, cta: options.cta ?? true,
       timing: options.timing || 'v1', typo: options.typo || 'v1', ease: options.ease || 'smooth',
     }]);
     if (!fontsOk) throw Object.assign(new Error('Шрифты бренда не загрузились, рендер остановлен, чтобы не выпустить ролик с системным шрифтом.'), { code: 'fonts' });

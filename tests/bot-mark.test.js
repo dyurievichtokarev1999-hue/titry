@@ -55,6 +55,9 @@ test('призыв — только в последней сцене', () => {
   assert.ok(last.includes('ТИТРЫ СВОЕГО ДНЯ'));
   assert.equal(last.filter((s) => s === mark).length, 2, 'метка в углу и крупно в призыве');
   assert.ok(!textsAt(lastFrame, false).includes('ТИТРЫ СВОЕГО ДНЯ'), 'подпись выключена — призыва нет');
+  const quiet = []; drawFrame(fakeCtx(quiet), 720, 1280, ex.episode, lastFrame, { watermark: mark, cta: false });
+  assert.ok(!quiet.includes('ТИТРЫ СВОЕГО ДНЯ'), 'cta: false — призыва нет');
+  assert.equal(quiet.filter((s) => s === mark).length, 1, 'cta: false — метка в углу остаётся');
   const year = []; drawFrame(fakeCtx(year), 720, 1280, { ...ex.episode, period: 'year' }, lastFrame, { watermark: mark });
   assert.ok(year.includes('ТИТРЫ СВОЕГО ГОДА'), 'ролик за год — призыв про год');
 });

@@ -152,6 +152,7 @@ function setup({ admission = null, draft } = {}) {
   const sent = [];
   const logs = [];
   const drafts = [];
+  const renders = [];
   const tg = {
     send: async (c, text, extra) => { sent.push({ text, extra }); }, action: async () => {}, answer: async () => {},
     fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
@@ -161,13 +162,14 @@ function setup({ admission = null, draft } = {}) {
   const bot = createBot({
     tg, metrics, admission, genreChoice: true, safetyCheck: async () => false, checkRetryMs: 0,
     draft: draft || (async (story, o) => { drafts.push(o); return makeDraft(story, { ...o, provider: 'claude', client: model }); }),
-    render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
+    render: async (e, o) => { renders.push({ genre: e.genre, cta: o.cta, watermark: o.watermark }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   const asks = () => sent.filter((m) => m.text === 'Как покажем день?\nСобытия останутся твоими. Изменится подача.');
   const buttons = () => asks().at(-1).extra.reply_markup.inline_keyboard.flat();
-  return { bot, sent, logs, drafts, say, press, asks, buttons };
+  const play = () => press(`play:${bot.sessions.get(chat.id).draftId}`);
+  return { bot, sent, logs, drafts, renders, say, press, play, asks, buttons };
 }
 const STORY = CASES[0].story;
 const HELP = /8-800|112|помощ/i;
@@ -351,4 +353,28 @@ test('бот: вопрос не отправился — предел не де�
   fail = false;
   await bot.handleUpdate({ message: { chat, text: CASES[1].story } });
   assert.ok(bot.sessions.get(chat.id).genreAsk, 'предел не израсходован: вопрос задан');
+});
+
+test('бот: флаг модели в «Комедии дня» и «Трейлере обычного дня» — обычная подача: без жанровой подписи и без призыва', async () => {
+  const flagged = async (story, o) => ({ ...(await makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() })), modelConcern: true });
+  for (const i of [0, 1]) {
+    const b = setup({ draft: flagged });
+    await b.say(STORY);
+    await b.press(b.buttons()[i].callback_data);
+    await b.play();
+    assert.equal(b.renders.length, 1);
+    assert.ok(!Object.values(GENRES).some((g) => g.label === b.renders[0].genre), 'без жанровой подписи');
+    assert.equal(b.renders[0].cta, false, 'без крупного призыва');
+    assert.ok(b.renders[0].watermark, 'метка в углу остаётся');
+  }
+});
+
+test('бот: без флага — жанровая подпись и призыв на месте', async () => {
+  const b = setup();
+  await b.say(STORY);
+  await b.press(b.buttons()[1].callback_data);
+  await b.play();
+  assert.equal(b.renders.length, 1);
+  assert.equal(b.renders[0].genre, 'Комедия дня');
+  assert.equal(b.renders[0].cta, true);
 });
