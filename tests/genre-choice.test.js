@@ -491,3 +491,37 @@ test('бот: тревога во время сборки при сбое про
   await press(`play:${bot.sessions.get(chat.id).draftId}`);
   assert.equal(renders.at(-1).cta, false, 'повторный ▶ — без призыва');
 });
+
+for (const helpFails of [false, true]) {
+  test(`бот: при удержании сначала блок помощи, потом реплика${helpFails ? ' (отправка помощи не удалась — реплика всё равно)' : ''}`, async () => {
+    const order = [];
+    let release;
+    const tg = {
+      send: async (c, text) => {
+        const t = String(text);
+        if (HELP.test(t) && !t.startsWith('Как покажем')) {
+          await new Promise((r) => setTimeout(r, 30)); // помощь отправляется дольше
+          if (helpFails) throw new Error('telegram');
+          order.push('help');
+        } else if (t.startsWith('Ролик пока не отправляю')) order.push('held');
+      },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''),
+      sendVideo: async (c, file, extra, { ready } = {}) => { if (ready) await ready(); },
+    };
+    const bot = createBot({
+      tg, genreChoice: true, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+      draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+      render: async (e, o) => { if (!release) await new Promise((r) => { release = r; }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
+    });
+    const say = (text) => bot.handleUpdate({ message: { chat, text } });
+    const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
+    await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
+    await press(`genre:comedy:${bot.sessions.get(chat.id).draftId}`);
+    const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
+    while (!release) await new Promise((r) => setImmediate(r));
+    const msg = say('и хватит');
+    release();
+    await Promise.all([playing, msg]);
+    assert.deepEqual(order, helpFails ? ['held'] : ['help', 'held']);
+  });
+}

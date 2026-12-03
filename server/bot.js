@@ -1136,7 +1136,12 @@ export function createBot({
         if (cancelled()) { if (current()) s.stage = 'draft'; return false; }
         // Тревожное сообщение за время сборки, а ролик собран с призывом: не отправляем (черновик и ▶ остаются).
         if (!heavy && heldHeavy(s, myDelivery)) {
-          if (current()) { s.stage = 'draft'; resetGenre(ep); await sendSafe(chatId, TEXT.heavyHeld); }
+          if (current()) {
+            s.stage = 'draft'; resetGenre(ep);
+            // Сначала блок помощи (duringRender), потом реплика; ждём не дольше одного запроса Telegram.
+            await Promise.race([s.helpFirst, new Promise((res) => { setTimeout(res, TELEGRAM_CALL_MS).unref(); })]);
+            await sendSafe(chatId, TEXT.heavyHeld);
+          }
           return false;
         }
         return current();
@@ -1256,7 +1261,10 @@ export function createBot({
         gate.markConcern(s.scope, s.originalStory || s.story);
       }
       if (r.kind === 'urgent') { s.story = body; s.originalStory = body; applyStop(s); } // запрет — на это сообщение
-      else if (r.kind === 'concern') s.heavyFrom = s.deliveries || 0; // идущий ролик с призывом не уходит
+      else if (r.kind === 'concern') {
+        s.heavyFrom = s.deliveries || 0; // идущий ролик с призывом не уходит
+        s.helpFirst = new Promise((res) => { r.helpDone = res; }); // реплика об удержании — после блока помощи
+      }
       else if (r.kind === 'unknown') {
         // Ролика нет: отменяются все идущие доставки. fresh — отмена новая (иначе «не получилось» уже отправлено).
         r.fresh = !!s.delivering && (s.veto || 0) < (s.deliveries || 0); // ролик уже ушёл — «не получилось» не шлём
@@ -1303,12 +1311,11 @@ export function createBot({
       return sendSafe(chatId, r.help ? TEXT.tryLater() : TRY_LATER_TEXT);
     }
     if (r.kind === 'concern') {
-      // Доставка уже отменена с «не получилось»: второго ответа нет; контактов в нём не было — блок помощи.
-      if ((s.veto || 0) >= (s.deliveries || 0) && (s.deliveries || 0) > 0) {
-        if (!s.vetoHelp) await helpOnce();
-        return logSafety({ level: 'concern', at: 'rendering' });
-      }
-      await sendSafe(chatId, helpMessage('concern'));
+      try {
+        // Доставка уже отменена с «не получилось»: второго ответа нет; контактов в нём не было — блок помощи.
+        if ((s.veto || 0) >= (s.deliveries || 0) && (s.deliveries || 0) > 0) { if (!s.vetoHelp) await helpOnce(); }
+        else await sendSafe(chatId, helpMessage('concern'));
+      } finally { r.helpDone?.(); } // блок помощи отправлен (или не удался) — можно реплику об удержании
       return logSafety({ level: 'concern', at: 'rendering' });
     }
     // «Собираю ролик» (и эхо) — только если ролик ещё может уйти: противоречивых обещаний нет.
