@@ -378,3 +378,26 @@ test('бот: без флага — жанровая подпись и приз�
   assert.equal(b.renders[0].genre, 'Комедия дня');
   assert.equal(b.renders[0].cta, true);
 });
+
+test('бот: локальный concern (без флага модели) — ролик без призыва', async () => {
+  const b = setup();
+  await b.say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
+  assert.equal(b.asks().length, 1, 'бытовой рассказ — вопрос');
+  await b.say('и хватит'); // тревожное продолжение — concern, вопроса нет (как в tests/decision-16-11.test.js)
+  assert.equal(b.asks().length, 1);
+  await b.play();
+  assert.equal(b.renders.length, 1);
+  assert.equal(b.renders[0].cta, false);
+  assert.ok(b.renders[0].watermark, 'метка в углу остаётся');
+});
+
+test('бот: правка с concern после жанрового черновика — ролик без жанровой подписи и без призыва', async () => {
+  const b = setup();
+  await b.say(STORY);
+  await b.press(b.buttons()[1].callback_data);
+  await b.say('+ Брат — хочу его ударить'); // правка уровня concern: в титры не идёт, но остаётся в рассказе
+  await b.play();
+  assert.equal(b.renders.length, 1);
+  assert.notEqual(b.renders[0].genre, 'Комедия дня');
+  assert.equal(b.renders[0].cta, false);
+});

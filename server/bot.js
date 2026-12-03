@@ -1025,6 +1025,11 @@ export function createBot({
     if (waiting >= 1 + MAX_RENDER_WAITING) return tg.send(chatId, TEXT.busy); // состояние сессии не меняется
     const ep = structuredClone(s.episode);
     const story = seenStory(s);
+    // Тяжёлый рассказ (флаг модели или локальный concern, в том числе внесённый правкой) — обычные титры: без крупного
+    // призыва переслать и без жанровой подписи (решение координатора 03.12); метка в углу остаётся. До проверки модели:
+    // проверяется ровно то, что попадёт в ролик.
+    const heavy = risk.level !== 'none' || gate.hasConcern(s.scope, original);
+    if (heavy && Object.values(GENRES).some((x) => x.label === ep.genre)) ep.genre = MOODS[ep.mood].genre;
     // Модельная проверка перед рендером — одна, на всём, что попадёт в ролик (условие 1): рассказ со всеми правками
     // (расшифровки, подписи, «/текст» уже в нём) и итоговые строки титров. Рендер стартует только после её результата.
     s.stage = 'rendering';
@@ -1076,9 +1081,6 @@ export function createBot({
     let released = false;
     const release = () => { if (!released) { released = true; waiting--; } }; // место в очереди — до ожидания проверок
     const out = path.join(botTmpDir(), `${metrics.hash(chatId)}-${Date.now()}.mp4`);
-    // Тяжёлый рассказ (флаг модели или локальный concern) — обычные титры: без крупного призыва переслать (решение
-    // координатора 03.12); метка в углу остаётся. Жанровая подпись при флаге модели снята ещё в черновике.
-    const cta = !(gate.hasConcern(s.scope, original) || assessEpisodeRisk(joinEdits(story), ep).level !== 'none');
     const STALE = Symbol('stale');
     let job;
     try {
@@ -1091,7 +1093,7 @@ export function createBot({
         if (!current()) return STALE;
         // Предел активного рендера: отсчёт от старта в слоте; слот свободен только после выхода процесса или SIGKILL.
         slotStart = Date.now();
-        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, cta, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
+        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, cta: !heavy, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
       });
       queue = job.catch(() => {});
       const renderFrom = Date.now();
