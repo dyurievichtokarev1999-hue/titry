@@ -6,10 +6,16 @@
 //  - TITRY_STORIES_PER_DAY — рассказов (черновиков) на участника за скользящие 24 часа, не больше 1000;
 //  - TITRY_MODEL_CONCURRENCY — одновременных обращений к модели на процесс (черновик, проверки, повторы), не больше 100;
 //    TITRY_MODEL_WAIT_MS — сколько ждать свободного места (по умолчанию 30 с).
+//  - TITRY_STORIES_TOTAL_PER_DAY — рассказов на весь тест за скользящие 24 часа, от 1 до 1000; в закрытом режиме по умолчанию
+//    1000 (Н7, решение Claude 03.12: потолок общий, личная квота — отдельная, меньшая). Счётчик хранит только метки
+//    времени (без номеров чатов и текстов) в файле makeAdmission({ file }) и не обнуляется перезапуском.
 // Предел общий только внутри одного процесса бота: в G0 — один процесс (чек-лист G0 v4, Б-3).
-// shortcut: учёт рассказов — в памяти процесса; перезапуск обнуляет пределы участников (для G0 допустимо).
+// shortcut: личный учёт рассказов — в памяти процесса; перезапуск обнуляет личные пределы (для G0 допустимо, общий — нет).
 // shortcut: повторный ▶ (проверка и рендер) предел рассказов не расходует — его ограничивают общий предел мест
 // и месячный лимит в консоли Anthropic.
+
+import fs from 'node:fs';
+import { logError } from './errlog.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const bad = (what) => Object.assign(new Error(`admission: ${what}`), { code: 'admission_config' });
@@ -31,7 +37,7 @@ export function admissionFromEnv(env = process.env) {
   const set = (name) => env[name] !== undefined && String(env[name]).trim() !== '';
   if (!closed) {
     if (set('TITRY_ALLOWED_CHATS')) throw bad('TITRY_ALLOWED_CHATS задан без TITRY_CLOSED_TEST=1');
-    if (!set('TITRY_STORIES_PER_DAY') && !set('TITRY_MODEL_CONCURRENCY')) return null;
+    if (!set('TITRY_STORIES_PER_DAY') && !set('TITRY_MODEL_CONCURRENCY') && !set('TITRY_STORIES_TOTAL_PER_DAY')) return null;
   }
   let allowed = null;
   if (closed) {
@@ -42,15 +48,34 @@ export function admissionFromEnv(env = process.env) {
     allowed = new Set(ids);
   }
   const perDay = closed || set('TITRY_STORIES_PER_DAY') ? positive(env.TITRY_STORIES_PER_DAY, 'TITRY_STORIES_PER_DAY', MAX_STORIES_PER_DAY) : Infinity;
+  const totalPerDay = set('TITRY_STORIES_TOTAL_PER_DAY') ? positive(env.TITRY_STORIES_TOTAL_PER_DAY, 'TITRY_STORIES_TOTAL_PER_DAY', MAX_STORIES_PER_DAY)
+    : closed ? MAX_STORIES_PER_DAY : Infinity;
   const concurrency = closed || set('TITRY_MODEL_CONCURRENCY') ? positive(env.TITRY_MODEL_CONCURRENCY, 'TITRY_MODEL_CONCURRENCY', MAX_MODEL_CONCURRENCY) : Infinity;
   // Ожидание места должно уместиться в бюджет проверки сообщения во время подготовки ролика (CHECK_BUDGET_MS).
   const waitMs = set('TITRY_MODEL_WAIT_MS') ? positive(env.TITRY_MODEL_WAIT_MS, 'TITRY_MODEL_WAIT_MS', 30000) : 30000;
-  return { allowed, perDay, concurrency, waitMs };
+  return { allowed, perDay, totalPerDay, concurrency, waitMs };
 }
 
 /** Допуск, предел на участника и общий предел обращений к модели по конфигурации admissionFromEnv. */
-export function makeAdmission({ allowed = null, perDay = Infinity, concurrency = Infinity, waitMs = 30000 } = {}, { now = () => Date.now() } = {}) {
+/** Метки общего счётчика из файла: нет файла — пусто; повреждён — ошибка (отказ старта, а не обнуление потолка). */
+function loadTotal(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
+  let at;
+  try { at = JSON.parse(raw); } catch { at = null; }
+  if (!Array.isArray(at) || at.some((x) => !Number.isFinite(x))) throw bad('файл общего счётчика рассказов повреждён');
+  return at.map((x) => ({ at: x }));
+}
+
+export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay = Infinity, concurrency = Infinity, waitMs = 30000 } = {}, { now = () => Date.now(), file = null } = {}) {
   const taken = new Map(); // номер чата → времена принятых рассказов за окно (только числа)
+  let total = totalPerDay !== Infinity && file ? loadTotal(file) : []; // общий счётчик на весь тест (Н7)
+  // Запись: временный файл и rename — после сбоя на диске остаётся прежний целый файл. Ошибка записи — в журнал (код),
+  // предел в памяти продолжает действовать; не сохранится только то, что изменилось после сбоя.
+  const save = () => {
+    if (!file) return;
+    try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(total.map((x) => x.at))); fs.renameSync(`${file}.tmp`, file); } catch (e) { logError('admission', e); }
+  };
   let active = 0;
   const waiting = [];
   const release = () => {
@@ -61,17 +86,24 @@ export function makeAdmission({ allowed = null, perDay = Infinity, concurrency =
     allowed: (chatId) => !allowed || allowed.has(String(chatId)),
     /** Учесть рассказ участника: отметка для untake; false — предел за 24 часа исчерпан (рассказ не учитывается). */
     take(chatId) {
-      if (perDay === Infinity) return {};
+      if (perDay === Infinity && totalPerDay === Infinity) return {};
       const t = now();
-      const list = (taken.get(chatId) || []).filter((x) => t - x.at < DAY_MS);
-      if (list.length >= perDay) { taken.set(chatId, list); return false; }
+      const fresh = (x) => t - x.at < DAY_MS;
+      total = total.filter(fresh);
+      const list = perDay === Infinity ? null : (taken.get(chatId) || []).filter(fresh);
+      if (list) taken.set(chatId, list);
+      // Синхронно: две попытки на границе не могут обе пройти (один процесс, Б-3).
+      if (total.length >= totalPerDay || (list && list.length >= perDay)) return false;
       const mark = { at: t };
-      list.push(mark);
-      taken.set(chatId, list);
+      if (list) list.push(mark);
+      if (totalPerDay !== Infinity) { total.push(mark); save(); }
       return mark;
     },
     /** Вернуть ровно эту отметку: черновика не было (занятые места, сбой модели) — предел не расходуется. */
-    untake(chatId, mark) { const list = taken.get(chatId); const i = list ? list.indexOf(mark) : -1; if (i >= 0) list.splice(i, 1); },
+    untake(chatId, mark) {
+      const list = taken.get(chatId); const i = list ? list.indexOf(mark) : -1; if (i >= 0) list.splice(i, 1);
+      const j = total.indexOf(mark); if (j >= 0) { total.splice(j, 1); save(); }
+    },
     /** Выполнить обращение к модели в пределах общего числа мест; место освобождается при любом исходе. */
     async run(fn) {
       if (concurrency !== Infinity) {
@@ -89,6 +121,6 @@ export function makeAdmission({ allowed = null, perDay = Infinity, concurrency =
       }
       try { return await fn(); } finally { if (concurrency !== Infinity) release(); }
     },
-    sweep() { const t = now(); for (const [k, v] of taken) if (!v.some((x) => t - x.at < DAY_MS)) taken.delete(k); },
+    sweep() { const t = now(); total = total.filter((x) => t - x.at < DAY_MS); for (const [k, v] of taken) if (!v.some((x) => t - x.at < DAY_MS)) taken.delete(k); },
   };
 }

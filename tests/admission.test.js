@@ -5,6 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { TEXT, prepareBot, createBot as realCreateBot } from '../server/bot.js';
 import { createBot } from './helpers/consent.js';
 import { admissionFromEnv, makeAdmission } from '../server/admission.js';
@@ -227,4 +229,62 @@ test('повтор рассказа, остановленного моделью
   const last = sent.filter((m) => m.c === 1005).at(-1).text;
   assert.notEqual(last, TEXT.limitReached);
   assert.match(last, /Для этого рассказа ролика не будет/);
+});
+
+// Н7, решение Claude 03.12: потолок 1000 рассказов в сутки — общий на весь тест; личная квота отдельно.
+test('общий потолок: два участника вместе исчерпывают 1000 — 1001-й рассказ любого отклоняется; сброс через сутки', () => {
+  const clock = { t: 0 };
+  const a = makeAdmission({ perDay: 1000, totalPerDay: 1000 }, { now: () => clock.t });
+  for (let i = 0; i < 500; i++) { assert.ok(a.take(IN)); assert.ok(a.take(1003)); }
+  assert.equal(a.take(IN), false, 'тысяча первый — отказ');
+  assert.equal(a.take(1004), false, 'и у нового участника');
+  clock.t += 24 * 60 * 60 * 1000;
+  assert.ok(a.take(1004), 'через сутки снова можно');
+});
+
+test('общий потолок: две попытки на границе — проходит ровно одна; неуспешная попытка возвращается', () => {
+  const a = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => 0 });
+  const first = a.take(IN);
+  const [x, y] = [a.take(1003), a.take(1004)];
+  assert.equal([x, y].filter(Boolean).length, 1, 'одна из двух');
+  a.untake(IN, first); // черновика не было — место вернулось
+  assert.ok(a.take(1004));
+  assert.equal(a.take(1005), false);
+});
+
+test('общий потолок: 1001-й рассказ — «достаточно» до обращения к модели', async () => {
+  const t = setup({ limits: { perDay: 10, totalPerDay: 1 } });
+  await t.say(IN, ex.story);
+  assert.equal(t.n.draft, 1);
+  await t.say(1003, ex.story);
+  assert.equal(t.n.draft + t.n.check, 1, 'модель для второго не вызывалась');
+  assert.equal(t.texts(1003).at(-1), TEXT.limitReached);
+});
+
+test('общий потолок: перезапуск не обнуляет счётчик; в файле только метки времени; повреждённый файл — отказ старта', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-adm-'));
+  const file = `${dir}/admission-day.json`;
+  const clock = { t: 1000 };
+  const a = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => clock.t, file });
+  const m = a.take(IN); a.take(1003);
+  const b = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => clock.t, file });
+  assert.equal(b.take(1004), false, 'после перезапуска потолок помнится');
+  a.untake(IN, m); // возврат тоже сохраняется
+  const c = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => clock.t, file });
+  assert.ok(c.take(1004));
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.ok(saved.every((x) => typeof x === 'number'), 'только числа');
+  assert.ok(!JSON.stringify(saved).includes(String(IN)), 'без номеров чатов');
+  await fs.writeFile(file, '{"не": "массив"}');
+  assert.throws(() => makeAdmission({ totalPerDay: 2 }, { file }), { code: 'admission_config' });
+  await fs.rm(dir, { recursive: true });
+});
+
+test('конфигурация: общий потолок — в закрытом режиме по умолчанию 1000, от 1 до 1000', () => {
+  const base = { TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_CONCURRENCY: '2' };
+  assert.equal(admissionFromEnv(base).totalPerDay, 1000);
+  assert.equal(admissionFromEnv({ ...base, TITRY_STORIES_TOTAL_PER_DAY: '50' }).totalPerDay, 50);
+  for (const v of ['0', '1001', 'много', '9'.repeat(309)]) assert.throws(() => admissionFromEnv({ ...base, TITRY_STORIES_TOTAL_PER_DAY: v }), { code: 'admission_config' }, v);
+  assert.equal(admissionFromEnv({ TITRY_STORIES_TOTAL_PER_DAY: '5' }).totalPerDay, 5, 'открытый режим — только если задан');
+  assert.equal(admissionFromEnv({}), null);
 });

@@ -1661,6 +1661,7 @@ export async function purgeBotTmp(dir = botTmpDir()) {
 }
 
 export const CONSENT_FILE = path.join(ROOT, 'data', 'consent.jsonl'); // хранилище отметок о согласии (А7)
+export const ADMISSION_FILE = path.join(ROOT, 'data', 'state', 'admission-day.json'); // общий суточный счётчик (Н7): только метки времени
 
 export async function prepareBot({ checkRender = checkRenderer, cleanup = cleanupVoiceOrphans, cleanupTmp = purgeBotTmp, ledger, helpFile, consentFile = CONSENT_FILE, env = process.env, log = console.error, texts = { CONSENT_TEXT, TEXT, TEXT_ONLY } } = {}) {
   if (!env.METRICS_SALT || String(env.METRICS_SALT).trim().length < METRICS_SALT_MIN) {
@@ -1737,7 +1738,12 @@ async function main() {
   ] }).catch(() => {});
   console.log(`Бот @${me.username} запущен. Распознавание речи: ${!voiceEnabled() ? 'голос выключен (TITRY_VOICE=off)' : sttAvailable() ? 'SpeechKit' : 'выключено'}.`);
   const limits = admissionFromEnv();
-  const admission = limits && makeAdmission(limits);
+  let admission;
+  try { admission = limits && makeAdmission(limits, { file: ADMISSION_FILE }); } catch (e) {
+    logError('admission', e);
+    console.error('Запуск остановлен: файл общего счётчика рассказов (data/state/admission-day.json) не читается или повреждён. Удалять его — только решением владельца: это обнуляет суточный потолок.');
+    process.exit(2);
+  }
   const metrics = makeMetrics();
   const consentLog = makeConsentLog(CONSENT_FILE, { hash: metrics.hash });
   const bot = createBot({ tg, ledger, metrics, consentLog, admission, renderTimeoutMs: renderTimeoutFromEnv(), botName: me.username, voice: voiceEnabled(), watermark });
