@@ -281,8 +281,12 @@ export function draftMessage(ep, validation) {
   return lines.join('\n');
 }
 
-/** Кнопки жанра (Н1): код жанра и поколение рассказа; жанр берётся только отсюда. */
-export const genreKeyboard = (draftId) => ({ inline_keyboard: Object.entries(GENRES).map(([code, g]) => [{ text: g.label, callback_data: `genre:${code}:${draftId}` }]) });
+/**
+ * Кнопки жанра (Н1): код жанра и токен вопроса; жанр берётся только отсюда. Токен у каждого вопроса свой (QA PR 52):
+ * номер рассказа после /delete или истечения сессии начинается заново, и старая кнопка выбрала бы жанр чужому рассказу.
+ * callback_data — «genre:trailer:» + 8 знаков, в пределах 64 байт.
+ */
+export const genreKeyboard = (token) => ({ inline_keyboard: Object.entries(GENRES).map(([code, g]) => [{ text: g.label, callback_data: `genre:${code}:${token}` }]) });
 
 export function draftKeyboard(ep, draftId = 0) {
   const nextMood = MOODS[MOOD_ORDER[(MOOD_ORDER.indexOf(ep.mood) + 1) % MOOD_ORDER.length]];
@@ -857,9 +861,10 @@ export function createBot({
     // Модельная проверка перед рендером остаётся прежней.
     if (genreChoice && s.period === 'day' && cont === 'none' && assessRisk(story).level === 'none' && !gate.hasConcern(s.scope, story)) {
       s.stage = 'genre';
-      s.genreAsk = { gen, story, source, cycle, refund, date: todayIso(now()) }; // дата дня рассказа, а не нажатия
+      const token = crypto.randomBytes(6).toString('base64url');
+      s.genreAsk = { gen, token, story, source, cycle, refund, date: todayIso(now()) }; // дата дня рассказа, а не нажатия
       // вопрос не дошёл — предел не держится
-      try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(gen) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; } throw e; }
+      try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; } throw e; }
     }
     return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal });
   }
@@ -870,9 +875,9 @@ export function createBot({
 
   // Нажата кнопка жанра. Работает только для текущего рассказа (поколение), при действующем согласии того же цикла;
   // рассказ, запрещённый за время вопроса, получает экран остановки, а не черновик.
-  async function onGenre(chatId, s, code, id) {
+  async function onGenre(chatId, s, code, token) {
     const ask = s.genreAsk;
-    if (!genreOf(code) || !ask || s.stage !== 'genre' || Number(id) !== s.draftId) {
+    if (!genreOf(code) || !ask || s.stage !== 'genre' || ask.gen !== s.draftId || typeof token !== 'string' || token !== ask.token) {
       // повторное или устаревшее нажатие черновик не трогает и без ответа; после остановки — экран помощи
       return s.stage === 'help' ? tg.send(chatId, helpMessage('urgent')) : undefined;
     }
@@ -1586,7 +1591,7 @@ export function createBot({
       if (!body) return; // «/», «//» — не команда и не рассказ: без ответа
     }
     // короткий ответ на вопрос о жанре («комедия») жанр не выбирает: вопрос с кнопками ещё раз, рассказ остаётся
-    if (body.length < 12) return s.stage === 'genre' && s.genreAsk ? shortText(chatId, s, body, TEXT.genreAsk, { reply_markup: genreKeyboard(s.draftId) }) : shortText(chatId, s, body);
+    if (body.length < 12) return s.stage === 'genre' && s.genreAsk ? shortText(chatId, s, body, TEXT.genreAsk, { reply_markup: genreKeyboard(s.genreAsk.token) }) : shortText(chatId, s, body);
     return handleStory(chatId, s, body, 'text');
   }
 

@@ -12,7 +12,7 @@ import { MOODS } from '../engine/episode.js';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.js';
-import { createBot } from './helpers/consent.js';
+import { createBot, passConsent } from './helpers/consent.js';
 import { fakeModelClient } from './helpers/fake-model.js';
 
 const CODES = ['trailer', 'comedy'];
@@ -165,7 +165,7 @@ function setup({ admission = null, draft } = {}) {
   const model = fakeModelClient();
   const bot = createBot({
     tg, metrics, admission, genreChoice: true, safetyCheck: async () => false, checkRetryMs: 0,
-    draft: draft || (async (story, o) => { drafts.push(o); return makeDraft(story, { ...o, provider: 'claude', client: model }); }),
+    draft: draft || (async (story, o) => { drafts.push({ ...o, story }); return makeDraft(story, { ...o, provider: 'claude', client: model }); }),
     render: async (e, o) => { renders.push({ genre: e.genre, mood: e.mood, cta: o.cta, watermark: o.watermark }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
@@ -334,7 +334,7 @@ test('бот: дата черновика — день рассказа, а не
   });
   await bot.handleUpdate({ message: { chat, text: STORY } });
   t = new Date('2026-12-03T21:03:00Z');
-  const id = bot.sessions.get(chat.id).draftId;
+  const id = bot.sessions.get(chat.id).genreAsk.token;
   await bot.handleUpdate({ callback_query: { id: 'q', data: `genre:comedy:${id}`, message: { chat } } });
   assert.equal(drafts[0].date, bot.sessions.get(chat.id).episode.date);
   assert.notEqual(drafts[0].date, undefined);
@@ -441,7 +441,7 @@ test('бот: тревожное сообщение во время сборки
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
-  await press(`genre:comedy:${bot.sessions.get(chat.id).draftId}`);
+  await press(`genre:comedy:${bot.sessions.get(chat.id).genreAsk.token}`);
   const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
   while (!release) await new Promise((r) => setImmediate(r));
   assert.equal(renders[0].cta, true);
@@ -480,7 +480,7 @@ test('бот: тревога во время сборки при сбое про
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
-  await press(`genre:trailer:${bot.sessions.get(chat.id).draftId}`);
+  await press(`genre:trailer:${bot.sessions.get(chat.id).genreAsk.token}`);
   const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
   while (!release) await new Promise((r) => setImmediate(r));
   await say('и хватит');
@@ -516,12 +516,41 @@ for (const helpFails of [false, true]) {
     const say = (text) => bot.handleUpdate({ message: { chat, text } });
     const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
     await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
-    await press(`genre:comedy:${bot.sessions.get(chat.id).draftId}`);
+    await press(`genre:comedy:${bot.sessions.get(chat.id).genreAsk.token}`);
     const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
     while (!release) await new Promise((r) => setImmediate(r));
     const msg = say('и хватит');
     release();
     await Promise.all([playing, msg]);
     assert.deepEqual(order, helpFails ? ['held'] : ['help', 'held']);
+  });
+}
+
+// QA PR 52: номер рассказа после /delete и истечения сессии начинается заново — у кнопки жанра свой токен вопроса.
+for (const how of ['/delete', 'истечение сессии']) {
+  test(`QA PR 52: старая кнопка жанра после ${how} не трогает новый рассказ`, async () => {
+    const b = setup();
+    const first = 'Утром я поливал цветы.';
+    const second = 'Вечером я разбирал книги.';
+    await b.say(first);
+    const old = b.buttons().map((x) => x.callback_data);
+    assert.ok(old.every((d) => Buffer.byteLength(d) <= 64), 'callback_data в пределах 64 байт');
+    if (how === '/delete') await b.say('/delete');
+    else {
+      b.bot.sessions.get(chat.id).touched = Date.now() - 4 * 60 * 60 * 1000;
+      b.bot.sweep();
+      assert.ok(!b.bot.sessions.has(chat.id), 'сессия удалена');
+      await passConsent(b.bot.handleUpdate, chat, { sessions: () => b.bot.sessions });
+    }
+    await b.say(second);
+    const ask = b.bot.sessions.get(chat.id).genreAsk;
+    assert.ok(ask && ask.story === second);
+    for (const d of old) await b.press(d);
+    assert.equal(b.drafts.length, 0, 'старая кнопка модель не вызывает');
+    assert.equal(b.bot.sessions.get(chat.id).genreAsk, ask, 'действующий вопрос не тронут');
+    await b.press(b.buttons()[1].callback_data);
+    assert.equal(b.drafts.length, 1, 'один черновик');
+    assert.equal(b.drafts[0].story, second);
+    assert.equal(b.drafts[0].genre, 'comedy');
   });
 }
