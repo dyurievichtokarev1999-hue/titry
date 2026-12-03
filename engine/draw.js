@@ -4,6 +4,25 @@ import { MOODS, PERIODS, creditRows, dateLabel } from './episode.js';
 
 export const DEFAULT_DURATION = 24;
 
+// Метка ролика (решение Н4 «А», 03.12): имя бота в каждом кадре и призыв в последней сцене.
+// Имени бота пока нет: без него — прежняя подпись и призыв без «@».
+export const DEFAULT_MARK = 'сделано в титрах';
+const CTA_LABEL = { day: 'ТИТРЫ СВОЕГО ДНЯ', year: 'ТИТРЫ СВОЕГО ГОДА' };
+const CTA_NO_HANDLE = 'в Титрах';
+
+/** Имя бота из настройки (TITRY_BOT_HANDLE): '' — не задано; неверное — ошибка с понятным текстом. */
+export function checkBotHandle(raw) {
+  const v = String(raw ?? '').trim().replace(/^@/, '');
+  if (!v) return '';
+  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(v)) {
+    throw Object.assign(new Error('TITRY_BOT_HANDLE: имя бота Telegram — 5–32 знака: латиница, цифры и «_», первая — буква, например @example_bot.'), { code: 'bot_handle' });
+  }
+  return v;
+}
+
+/** Подпись для кадров: «@имя» или прежняя подпись. */
+export const botMark = (handle) => (handle ? `@${handle}` : DEFAULT_MARK);
+
 const C = {
   hall: '#15120F',
   light: '#F1E9DA',
@@ -222,7 +241,8 @@ function drawChrome(ctx, w, h, ep, s, alpha, opts) {
   ctx.fillText((PERIODS[ep.period] || '').toUpperCase(), 64 * s, h - 84 * s);
   if (opts.watermark) {
     ctx.textAlign = 'right';
-    ctx.fillText(String(opts.watermark).toUpperCase(), w - 64 * s, h - 84 * s);
+    const mark = String(opts.watermark);
+    ctx.fillText(mark.startsWith('@') ? mark : mark.toUpperCase(), w - 64 * s, h - 84 * s);
   }
   ctx.restore();
 }
@@ -286,6 +306,27 @@ function drawPost(ctx, w, h, L, accent, alpha) {
   ctx.restore();
 }
 
+/** Призыв в последней сцене: «@имя» крупно, пока имени нет — без «@». */
+function drawCta(ctx, w, h, s, accent, mark, period, alpha) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  setFont(ctx, 22 * s, F.mono, 6 * s);
+  ctx.fillStyle = accent;
+  ctx.fillText(CTA_LABEL[period] || CTA_LABEL.day, w / 2, h - 290 * s);
+  const big = mark.startsWith('@') ? mark : CTA_NO_HANDLE;
+  let size = 64 * s;
+  setFont(ctx, size, F.display);
+  const max = w - 128 * s;
+  const tw = ctx.measureText(big).width;
+  if (tw > max) { size *= max / tw; setFont(ctx, size, F.display); }
+  ctx.fillStyle = C.light;
+  ctx.fillText(big, w / 2, h - 200 * s);
+  ctx.restore();
+}
+
 /** Неподвижный режим (уменьшенное движение): страницы со склейками без анимации. */
 function stillOffset(L, h, t, T) {
   const rows = L.items.filter((it) => it.kind === 'row');
@@ -304,7 +345,7 @@ function stillOffset(L, h, t, T) {
 
 /**
  * Нарисовать кадр.
- * opts: { duration, still (без движения), watermark (строка или false), frame (номер для зерна),
+ * opts: { duration, still (без движения), watermark (строка или false: подпись в углу и призыв в последней сцене), frame (номер для зерна),
  *         timing: 'v1'|'v2', typo: 'v1'|'v2', ease: 'smooth'|'linear' }
  */
 export function drawFrame(ctx, w, h, ep, t, opts = {}) {
@@ -340,6 +381,12 @@ export function drawFrame(ctx, w, h, ep, t, opts = {}) {
     postA = opts.still ? (t >= T.postStart ? 1 : 0)
       : clamp((t - T.postStart) / T.postFadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));
     drawPost(ctx, w, h, L, accent, postA);
+  }
+  // Призыв — только в последней сцене (после титров), вместе с ней появляется и уходит.
+  if (opts.watermark) {
+    const ctaA = opts.still ? (t >= T.postStart ? 1 : 0)
+      : clamp((t - T.postStart) / T.postFadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));
+    drawCta(ctx, w, h, L.s, accent, String(opts.watermark), ep.period, ctaA);
   }
 
   const chromeA = opts.still ? 1 : clamp(t / T.fadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));

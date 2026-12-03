@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MOODS, TRACKS, LIMITS, creditRows, dateLabel, todayIso, validateEpisode, PERIODS, episodeToText, EDIT_SEP, cleanInput, joinEdits, otherNames } from '../engine/episode.js';
+import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, draftRuleBased, modelSafetyCheck, hasClaudeCredentials, pairFromSentence, SAFETY_TIMEOUT_MS, STORY_MAX, TOO_LONG_TEXT } from './draft.js';
 import { makeGate, modelModeAtStart, RETRY_DELAY_MS } from './gate.js';
 import { startsWithContinuation, modelConcernMessage, helpMessage, tryLaterMessage, TRY_LATER_TEXT, NOT_HEARD_TEXT, prepareHelp, assessRisk, assessEpisodeRisk, validateSafeEpisode, threatErrors, threatPronounFilter, INSUFFICIENT_TEXT, INSUFFICIENT_INVITE_TEXT, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL, EDIT_NOT_IN_TITLES_TEXT, editNotInTitlesText, TELEGRAM_TEXT_LIMIT } from './safety.js';
@@ -23,7 +24,6 @@ const MOOD_ORDER = ['warm', 'sad', 'anger', 'quiet'];
 const MUSIC_ORDER = ['warm', 'sad', 'anger', 'quiet', 'none'];
 const SESSION_TTL_MS = 3 * 60 * 60 * 1000;
 const CONSENT_RECORD_MS = 5000; // предел ожидания записи отметки о согласии: дольше — «не получилось сохранить ответ»
-const WATERMARK = process.env.BOT_WATERMARK ?? 'сделано в титрах';
 
 // Команды бота (setMyCommands). Разбор — parseCommand в createBot: без учёта регистра, «@имя_бота» — только своего бота.
 const KNOWN_COMMANDS = new Set(['start', 'year', 'delete', 'help']);
@@ -517,6 +517,7 @@ export function createBot({
   renderTimeoutMs = RENDER_TIMEOUT_MS, // предел активного рендера от старта задачи в слоте (server/render.js)
   renderGraceMs = KILL_GRACE_MS, // запасной предел: renderTimeoutMs + 2×renderGraceMs — слот освобождается принудительно
   botName = null, // имя бота (getMe): «/команда@другой_бот» — не наша команда; без имени «@…» отрезается у любой
+  watermark = botMark(''), // метка в кадрах и призыв в конце (TITRY_BOT_HANDLE; main передаёт из окружения)
   consentOrder = consentSteps(), // шаги подтверждений: 6Г, 6А, 6Б, 6В — решения А8 и А2; без 'intro' — 6А первым (тесты)
 } = {}) {
   const say = voice ? TEXT : { ...TEXT, ...TEXT_ONLY }; // реплики участнику с учётом флага голоса
@@ -1043,7 +1044,7 @@ export function createBot({
         if (!current()) return STALE;
         // Предел активного рендера: отсчёт от старта в слоте; слот свободен только после выхода процесса или SIGKILL.
         slotStart = Date.now();
-        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark: WATERMARK || false, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
+        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
       });
       queue = job.catch(() => {});
       const renderFrom = Date.now();
@@ -1719,6 +1720,8 @@ export async function prepareBot({ checkRender = checkRenderer, cleanup = cleanu
 async function main() {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) { console.error('Задайте TELEGRAM_BOT_TOKEN (выдаёт @BotFather).'); process.exit(2); }
+  let watermark;
+  try { watermark = botMark(checkBotHandle(process.env.TITRY_BOT_HANDLE)); } catch (e) { console.error(`Запуск остановлен: ${e.message}`); process.exit(2); }
   let ledger;
   try { ledger = await prepareBot(); } catch (e) {
     if (e?.code === 'ledger_missing') {
@@ -1730,6 +1733,11 @@ async function main() {
   }
   const tg = telegram(token);
   const me = await tg.call('getMe');
+  // Метка в роликах — только имя этого бота: чужой @username в кадр не попадает.
+  if (watermark.startsWith('@') && watermark.slice(1).toLowerCase() !== String(me.username).toLowerCase()) {
+    console.error(`Запуск остановлен: TITRY_BOT_HANDLE (${watermark}) не совпадает с именем бота @${me.username}.`);
+    process.exit(2);
+  }
   await tg.call('setMyCommands', { commands: [
     { command: 'start', description: 'Как это работает' },
     { command: 'year', description: 'Титры 2026 года' },
@@ -1741,7 +1749,7 @@ async function main() {
   const admission = limits && makeAdmission(limits);
   const metrics = makeMetrics();
   const consentLog = makeConsentLog(CONSENT_FILE, { hash: metrics.hash });
-  const bot = createBot({ tg, ledger, metrics, consentLog, admission, renderTimeoutMs: renderTimeoutFromEnv(), botName: me.username, voice: voiceEnabled() });
+  const bot = createBot({ tg, ledger, metrics, consentLog, admission, renderTimeoutMs: renderTimeoutFromEnv(), botName: me.username, voice: voiceEnabled(), watermark });
   setInterval(() => { bot.sweep(); if (admission) admission.sweep(); }, 10 * 60 * 1000).unref();
   // Снимок состояния для внешнего наблюдателя (Б6 п. 5): раз в минуту, без номеров и текстов; отправок наружу нет.
   const health = makeHealth();
