@@ -266,8 +266,10 @@ test('основа двухбуквенного имени при любом р�
     assert.ok(validateEpisode(ep(title), story).errors.some((e) => e.kind === 'title:name'), title);
     // groundDraft и makeDraft имя не сохраняют
     assert.equal(groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', names: ['Яну'], title, genre: 'кино', rows: [day] }, story).episode.title, 'Один день', title);
-    const r = await makeDraft(story, { provider: 'claude', client: clientWith({ title, names: ['Яну'], rows: [day, { role: 'Чай', value: 'дала', source: 'я дала Яну чай' }] }) });
-    assert.ok(!/ян/i.test(r.episode ? r.episode.title : ''), `makeDraft: ${title}`);
+    const r = await makeDraft('Утром я дала Яну чай. Вечером я мыла посуду. Потом смотрела сериал.', { provider: 'claude', client: clientWith({ title, names: ['Яну'],
+      rows: [{ role: 'Вечером', value: 'мыла посуду', source: 'Вечером я мыла посуду' }, { role: 'Сериал', value: 'смотрела', source: 'смотрела сериал' }] }) });
+    assert.ok(r.episode, `makeDraft собрал черновик: ${title}`);
+    assert.equal(r.episode.title, 'Один день', `makeDraft: ${title}`);
   }
   // «Яном» ↔ «Ян»/«ян»
   assert.equal(nameIn('ян пришёл', new Set(['яном'])), 'ян');
@@ -277,6 +279,10 @@ test('основа двухбуквенного имени при любом р�
   assert.equal(nameIn('знаешь ли', new Set(['лия'])), null);
   assert.equal(nameIn('та самая', new Set(['тая'])), null);
   assert.equal(nameIn('настоящий ад', new Set(['ада', 'аду'])), null);
+  assert.equal(nameIn('ум и чай', new Set(['уму'])), null, 'частое слово — не основа имени');
+  // родительный «Яна» закрывает «ян» строчными; дефис не прячет имя
+  assert.equal(nameIn('ян и чай', otherNames('Я была у Яна дома.')), 'ян');
+  assert.equal(nameIn('Яну-чай', new Set(['яну'])), 'яну');
   // монтажная: /api/render без правки автора не доходит до рендера, own от клиента — не разрешение
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-app-'));
   const calls = [];
@@ -286,7 +292,8 @@ test('основа двухбуквенного имени при любом р�
     for (const title of ['Ян и чай', 'ян и чай']) for (const own of [false, true]) {
       const body = ep(title); body.rows = body.rows.map((x) => ({ ...x, own }));
       const res = await fetch(`http://127.0.0.1:${server.address().port}/api/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode: body, story }) });
-      assert.ok(res.status >= 400, `${title}, own=${own}`);
+      assert.equal(res.status, 422, `${title}, own=${own}`);
+      assert.ok((await res.json()).validation.errors.some((e) => e.kind === 'title:name'), `title:name: ${title}, own=${own}`);
     }
     assert.equal(calls.length, 0);
   } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
