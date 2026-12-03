@@ -251,7 +251,8 @@ test('двухбуквенное имя в обе стороны (QA PR 51): «�
   assert.equal(nameIn('он и мы', new Set(['ян', 'яну'])), null);
   // обратное направление не ловит частые двухбуквенные слова (code-review): «ли» при «Лия», «та» при «Тая», «ад» при «Ада»
   assert.equal(nameIn('знаешь ли ты', new Set(['лия'])), null);
-  assert.equal(nameIn('Успею ли дописать', otherNames('Утром мы гуляли с Лией. Вечером успею ли дописать.')), null);
+  // при косвенном падеже «Лией» в рассказе «ли» ловится — ожидаемая перестраховка (решение 03.12)
+  assert.equal(nameIn('Успею ли дописать', otherNames('Утром мы гуляли с Лией. Вечером успею ли дописать.')), 'ли');
   assert.equal(nameIn('Та самая песня', new Set(['тая'])), null);
   assert.equal(nameIn('настоящий ад', new Set(['ада'])), null);
   assert.equal(nameIn('уф, наконец', otherNames('Мы прилетели в Уфу утром.')), null);
@@ -289,6 +290,11 @@ test('основа двухбуквенного имени при любом р�
   // ожидаемая перестраховка: «Лие» в рассказе — частица «ли» в названии тоже считается именем, название заменено
   assert.equal(groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', title: 'Успею ли', genre: 'кино', rows: [day] },
     'Я позвонила Лие вечером. Днём я читала книгу.').episode.title, 'Один день');
+  // и строка с частицей «ли» при «Лие» в рассказе уходит — та же перестраховка
+  assert.deepEqual(groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', title: 'День', genre: 'кино',
+    rows: [{ role: 'Успела', value: 'ли дописать', source: 'успела ли дописать' }, day] }, 'Я позвонила Лие вечером. Не знаю, успела ли дописать. Днём я читала книгу.').episode.rows.map((r) => r.role), ['Днём']);
+  // «Яны» и «Яной» тоже закрывают строчное «ян»
+  for (const st of ['Я была у Яны дома.', 'Я гуляла с Яной днём.']) assert.equal(nameIn('ян и чай', otherNames(st)), 'ян', st);
   // монтажная: /api/render без правки автора не доходит до рендера, own от клиента — не разрешение
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-app-'));
   const calls = [];
