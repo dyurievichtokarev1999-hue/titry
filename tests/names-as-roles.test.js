@@ -256,3 +256,38 @@ test('двухбуквенное имя в обе стороны (QA PR 51): «�
   assert.equal(nameIn('настоящий ад', new Set(['ада'])), null);
   assert.equal(nameIn('уф, наконец', otherNames('Мы прилетели в Уфу утром.')), null);
 });
+
+test('основа двухбуквенного имени при любом регистре (QA PR 51): «ян и чай» и «Ян и чай» — одно и то же имя', async () => {
+  const story = 'Утром я дала Яну чай. Днём я читала книгу.';
+  const day = { role: 'Днём', value: 'читала книгу', source: 'Днём я читала книгу' };
+  const ep = (title) => ({ title, genre: 'кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03', rows: [day, day], post: { text: '', source: '' } });
+  for (const title of ['Ян и чай', 'ян и чай']) {
+    // прямая валидация без правки автора
+    assert.ok(validateEpisode(ep(title), story).errors.some((e) => e.kind === 'title:name'), title);
+    // groundDraft и makeDraft имя не сохраняют
+    assert.equal(groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', names: ['Яну'], title, genre: 'кино', rows: [day] }, story).episode.title, 'Один день', title);
+    const r = await makeDraft(story, { provider: 'claude', client: clientWith({ title, names: ['Яну'], rows: [day, { role: 'Чай', value: 'дала', source: 'я дала Яну чай' }] }) });
+    assert.ok(!/ян/i.test(r.episode ? r.episode.title : ''), `makeDraft: ${title}`);
+  }
+  // «Яном» ↔ «Ян»/«ян»
+  assert.equal(nameIn('ян пришёл', new Set(['яном'])), 'ян');
+  assert.equal(nameIn('Ян пришёл', new Set(['яном'])), 'ян');
+  // отрицательные пары
+  assert.equal(nameIn('лифт и лишь', new Set(['ли'])), null);
+  assert.equal(nameIn('знаешь ли', new Set(['лия'])), null);
+  assert.equal(nameIn('та самая', new Set(['тая'])), null);
+  assert.equal(nameIn('настоящий ад', new Set(['ада', 'аду'])), null);
+  // монтажная: /api/render без правки автора не доходит до рендера, own от клиента — не разрешение
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-app-'));
+  const calls = [];
+  const server = createApp({ dataDir, safetyCheck: async () => false, render: async (e, o) => { calls.push(e); return { seconds: 1, outPath: o.outPath }; } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    for (const title of ['Ян и чай', 'ян и чай']) for (const own of [false, true]) {
+      const body = ep(title); body.rows = body.rows.map((x) => ({ ...x, own }));
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode: body, story }) });
+      assert.ok(res.status >= 400, `${title}, own=${own}`);
+    }
+    assert.equal(calls.length, 0);
+  } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
+});

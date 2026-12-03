@@ -608,6 +608,9 @@ const formOf = (w, n) => {
 // В обе стороны: в рассказе «Яну», в строке «Ян» (QA PR 51). Обратное сравнение для двухбуквенного слова — только
 // если оно написано с заглавной (cap): иначе «ли» ловилось бы при имени «Лия», «та» — при «Тая».
 const sameName = (w, n, cap) => formOf(w, n) || ((w.length > 2 || cap) && formOf(n, w));
+// Основа двухбуквенного имени при любом регистре (QA PR 51): в рассказе «Яну»/«Яном» — значит, «ян» тоже имя.
+// Только окончания, у которых именительный — сама основа; «Лия», «Тая», «Ада» сюда не попадают.
+const stemOf = (w, n) => w.length === 2 && n.length > 2 && n.startsWith(w) && /^(?:у|ом|ем)$/.test(n.slice(2));
 
 /** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
 export function nameIn(text, names) {
@@ -615,7 +618,7 @@ export function nameIn(text, names) {
   if (!known.length) return null;
   for (const tok of String(text || '').split(/\s+/)) {
     const cap = /^[^\p{L}]*\p{Lu}/u.test(tok);
-    const w = wordsOf(tok).find((x) => !NOT_NAME.has(x) && known.some((n) => sameName(x, n, cap)));
+    const w = wordsOf(tok).find((x) => !NOT_NAME.has(x) && known.some((n) => sameName(x, n, cap) || stemOf(x, n)));
     if (w) return w;
   }
   return null;
