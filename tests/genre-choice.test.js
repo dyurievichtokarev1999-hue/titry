@@ -8,6 +8,10 @@ import fs from 'node:fs/promises';
 import { makeDraft, systemPromptFor, SYSTEM_PROMPT } from '../server/draft.js';
 import { GENRES, GENRE_PROMPT_VERSION, withGenre } from '../server/genre-prompts.js';
 import { makeAdmission } from '../server/admission.js';
+import { MOODS } from '../engine/episode.js';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../server/app.js';
 import { createBot } from './helpers/consent.js';
 import { fakeModelClient } from './helpers/fake-model.js';
 
@@ -162,7 +166,7 @@ function setup({ admission = null, draft } = {}) {
   const bot = createBot({
     tg, metrics, admission, genreChoice: true, safetyCheck: async () => false, checkRetryMs: 0,
     draft: draft || (async (story, o) => { drafts.push(o); return makeDraft(story, { ...o, provider: 'claude', client: model }); }),
-    render: async (e, o) => { renders.push({ genre: e.genre, cta: o.cta, watermark: o.watermark }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
+    render: async (e, o) => { renders.push({ genre: e.genre, mood: e.mood, cta: o.cta, watermark: o.watermark }); return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
@@ -398,6 +402,24 @@ test('бот: правка с concern после жанрового чернов
   await b.say('+ Брат — хочу его ударить'); // правка уровня concern: в титры не идёт, но остаётся в рассказе
   await b.play();
   assert.equal(b.renders.length, 1);
-  assert.notEqual(b.renders[0].genre, 'Комедия дня');
+  assert.equal(b.renders[0].genre, MOODS[b.renders[0].mood].genre, 'подпись плёнки вместо жанра');
+  assert.equal(b.bot.sessions.get(chat.id).episode.genre, b.renders[0].genre, 'карточка черновика совпадает с роликом');
   assert.equal(b.renders[0].cta, false);
+});
+
+test('монтажная: тяжёлый рассказ — без призыва, спокойный — с призывом', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-genre-app-'));
+  const calls = [];
+  const server = createApp({ dataDir, safetyCheck: async () => false, render: async (ep, o) => { calls.push(o); return { seconds: 1, outPath: o.outPath }; } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const post = (p, body) => fetch(`http://127.0.0.1:${server.address().port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const heavy = 'Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.\nи хватит';
+    for (const [story, cta] of [[STORY, true], [heavy, false]]) {
+      const d = await makeDraft(story, { provider: 'claude', client: fakeModelClient() });
+      const res = await post('/api/render', { episode: d.episode, story, watermark: true });
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(calls.at(-1).cta, cta, story);
+    }
+  } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
 });

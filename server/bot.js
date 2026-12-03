@@ -1029,7 +1029,7 @@ export function createBot({
     // призыва переслать и без жанровой подписи (решение координатора 03.12); метка в углу остаётся. До проверки модели:
     // проверяется ровно то, что попадёт в ролик.
     const heavy = risk.level !== 'none' || gate.hasConcern(s.scope, original);
-    if (heavy && Object.values(GENRES).some((x) => x.label === ep.genre)) ep.genre = MOODS[ep.mood].genre;
+    if (heavy && Object.values(GENRES).some((x) => x.label === ep.genre)) ep.genre = s.episode.genre = MOODS[ep.mood].genre; // и в карточке черновика
     // Модельная проверка перед рендером — одна, на всём, что попадёт в ролик (условие 1): рассказ со всеми правками
     // (расшифровки, подписи, «/текст» уже в нём) и итоговые строки титров. Рендер стартует только после её результата.
     s.stage = 'rendering';
@@ -1059,7 +1059,7 @@ export function createBot({
       s.stage = 'draft';
       // Контакты помощи — только при тревоге (локальный concern, флаг модели в черновике, отказ модели проверять);
       // спокойному рассказу — мягкое «не получилось» без контактов, как при технических сбоях.
-      const worry = g.refusal || gate.hasConcern(s.scope, original) || assessEpisodeRisk(joinEdits(story), ep).level !== 'none';
+      const worry = g.refusal || heavy;
       return tg.send(chatId, worry ? TEXT.tryLater() : TRY_LATER_TEXT);
     } else if (!g.ok) {
       // Хранилище запретов недоступно: выдачи нет.
