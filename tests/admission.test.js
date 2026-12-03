@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { TEXT, prepareBot, createBot as realCreateBot } from '../server/bot.js';
 import { createBot } from './helpers/consent.js';
-import { admissionFromEnv, makeAdmission } from '../server/admission.js';
-import { helpMessage } from '../server/safety.js';
+import { admissionFromEnv, makeAdmission, STORE_FAILED } from '../server/admission.js';
+import { helpMessage, TRY_LATER_TEXT } from '../server/safety.js';
 
 const ex = JSON.parse(await fs.readFile(new URL('../examples/day-quiet.json', import.meta.url), 'utf8'));
 const tick = () => new Promise((r) => setImmediate(r));
@@ -123,16 +123,21 @@ test('конфигурация: открытый режим без предел�
 
 test('старт: неверный допуск — отказ admission до очистки; реальные данные без закрытого режима — отказ', async () => {
   let done = 0; const lines = [];
-  const opts = { log: (l) => lines.push(l), texts: { CONSENT_TEXT: { pd: 'Окончательный вымышленный текст.' }, TEXT: { start: 'Привет.' } }, checkRender: async () => {}, cleanup: async () => { done++; }, cleanupTmp: async () => { done++; return 0; }, ledger: { load: async () => { done++; } } };
+  const admDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-adm-'));
+  const opts = { admissionFile: path.join(admDir, 'admission-day.json'), log: (l) => lines.push(l), texts: { CONSENT_TEXT: { pd: 'Окончательный вымышленный текст.' }, TEXT: { start: 'Привет.' } }, checkRender: async () => {}, cleanup: async () => { done++; }, cleanupTmp: async () => { done++; return 0; }, ledger: { load: async () => { done++; } } };
   const base = { METRICS_SALT: 'test-salt-fictional-0001', ANTHROPIC_API_KEY: 'dummy-not-a-key' };
   await assert.rejects(prepareBot({ env: { ...base, TITRY_CLOSED_TEST: '1' }, ...opts }), { stage: 'admission' });
   await assert.rejects(prepareBot({ env: { ...base, TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '9'.repeat(309), TITRY_MODEL_CONCURRENCY: '2' }, ...opts }), { stage: 'admission' });
   await assert.rejects(prepareBot({ env: { ...base, TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_CONCURRENCY: '9'.repeat(309) }, ...opts }), { stage: 'admission' });
   await assert.rejects(prepareBot({ env: { ...base, TITRY_RELEASE_REAL_DATA: '1', TITRY_VOICE: 'off' }, ...opts }), { stage: 'admission' });
+  await fs.writeFile(opts.admissionFile, 'не json'); // повреждённый общий счётчик — отказ до объявления о запуске
+  await assert.rejects(prepareBot({ env: { ...base, TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_CONCURRENCY: '2' }, ...opts }), { stage: 'admission' });
+  await fs.rm(opts.admissionFile);
   assert.equal(done, 0);
   await prepareBot({ env: { ...base, TITRY_CLOSED_TEST: '1', TITRY_ALLOWED_CHATS: '1001', TITRY_STORIES_PER_DAY: '3', TITRY_MODEL_CONCURRENCY: '2' }, ...opts });
   assert.equal(done, 3);
   assert.ok(!lines.join('\n').includes('1001'), 'список не в журнале');
+  await fs.rm(admDir, { recursive: true });
 });
 
 test('черновик не начат из-за занятых мест — предел участника не расходуется', async () => {
@@ -299,11 +304,19 @@ test('общий потолок: два рассказа одновременн�
 test('общий потолок: не удалось записать счётчик — рассказ не принимается, код в журнал; метки из будущего не держат счётчик', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-adm-'));
   const a = makeAdmission({ perDay: 10, totalPerDay: 5 }, { now: () => 0, file: path.join(dir, 'нет', 'admission-day.json') });
-  assert.equal(a.take(IN), false, 'закрытый отказ');
+  assert.equal(a.take(IN), STORE_FAILED, 'закрытый отказ, но не «предел исчерпан»');
   const file = path.join(dir, 'admission-day.json');
   const day = 24 * 60 * 60 * 1000;
   await fs.writeFile(file, JSON.stringify([5 * day, 5 * day])); // часы ушли на 5 суток вперёд и вернулись
   const b = makeAdmission({ perDay: 10, totalPerDay: 2 }, { now: () => 0, file });
   assert.ok(b.take(IN), 'будущие метки не считаются');
   await fs.rm(dir, { recursive: true });
+});
+
+test('общий потолок: сбой записи счётчика — участнику «попробуй позже», а не «достаточно»; модель не вызывается', async () => {
+  const t = setup({ limits: { perDay: 10, totalPerDay: 5 } });
+  t.admission.take = () => STORE_FAILED;
+  await t.say(IN, ex.story);
+  assert.equal(t.n.draft + t.n.check, 0);
+  assert.equal(t.texts(IN).at(-1), TRY_LATER_TEXT);
 });

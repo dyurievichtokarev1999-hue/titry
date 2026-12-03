@@ -15,7 +15,7 @@ import { logError, safeCode, logRenderTimeout } from './errlog.js';
 import { transcribeOgg, sttAvailable, MAX_VOICE_SECONDS, cleanupVoiceOrphans } from './stt.js';
 import { processLedger, KEY_ENV, KEY_VERSION_ENV } from './ledger.js';
 import { makeHealth, writeHealth } from './health.js';
-import { admissionFromEnv, makeAdmission } from './admission.js';
+import { admissionFromEnv, makeAdmission, STORE_FAILED } from './admission.js';
 import { makeConsentLog, probeConsentLog } from './consent-log.js';
 import { CONSENT_TEXT, CONSENT_VERSION, consentSteps } from './consent.js';
 import { unfinishedTexts } from './release.js';
@@ -807,8 +807,8 @@ export function createBot({
     // Повтор рассказа, уже остановленного моделью, — экран остановки ниже, предел не расходуется.
     const stopped = urgentLocal || isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
     const ticket = admission && !stopped ? admission.take(chatId) : null;
-    if (ticket === false) {
-      await tg.send(chatId, TEXT.limitReached);
+    if (ticket === false || ticket === STORE_FAILED) {
+      await tg.send(chatId, ticket === false ? TEXT.limitReached : TRY_LATER_TEXT); // сбой записи счётчика — не «достаточно»
       if (cont === 'concern' || assessRisk(story).level === 'concern') await tg.send(chatId, helpMessage('concern'));
       return;
     }
@@ -1663,7 +1663,7 @@ export async function purgeBotTmp(dir = botTmpDir()) {
 export const CONSENT_FILE = path.join(ROOT, 'data', 'consent.jsonl'); // хранилище отметок о согласии (А7)
 export const ADMISSION_FILE = path.join(ROOT, 'data', 'state', 'admission-day.json'); // общий суточный счётчик (Н7): только метки времени
 
-export async function prepareBot({ checkRender = checkRenderer, cleanup = cleanupVoiceOrphans, cleanupTmp = purgeBotTmp, ledger, helpFile, consentFile = CONSENT_FILE, env = process.env, log = console.error, texts = { CONSENT_TEXT, TEXT, TEXT_ONLY } } = {}) {
+export async function prepareBot({ checkRender = checkRenderer, cleanup = cleanupVoiceOrphans, cleanupTmp = purgeBotTmp, ledger, helpFile, consentFile = CONSENT_FILE, admissionFile = ADMISSION_FILE, env = process.env, log = console.error, texts = { CONSENT_TEXT, TEXT, TEXT_ONLY } } = {}) {
   if (!env.METRICS_SALT || String(env.METRICS_SALT).trim().length < METRICS_SALT_MIN) {
     logError('metrics.salt', { code: 'metrics_salt' });
     throw Object.assign(new Error('startup'), { code: 'metrics_salt', stage: 'metrics.salt' });
@@ -1690,7 +1690,8 @@ export async function prepareBot({ checkRender = checkRenderer, cleanup = cleanu
   }
   // Допуск и пределы закрытого теста (Б6 п. 2): неверная конфигурация — отказ старта; на реальных данных — только закрытый режим.
   try {
-    admissionFromEnv(env);
+    const limits = admissionFromEnv(env);
+    if (limits) makeAdmission(limits, { file: admissionFile }); // повреждённый файл общего счётчика — отказ до объявления о запуске
     if (env.TITRY_RELEASE_REAL_DATA === '1' && env.TITRY_CLOSED_TEST !== '1') throw Object.assign(new Error('admission: нужен TITRY_CLOSED_TEST=1'), { code: 'admission_config' });
   } catch (e) { logError('admission', e); throw Object.assign(new Error('startup'), { code: 'admission_config', stage: 'admission' }); }
   // Без Playwright или ffmpeg бот принял бы рассказы, но не собрал бы ни одного ролика.
@@ -1720,7 +1721,7 @@ async function main() {
       console.error('Запуск остановлен: файл запретов (data/state/blocked-v1.json) пропал после записи. Восстановите data/state из резервной копии. Удалять метку blocked-v1.json.init — только решением владельца: это снимает все остановки по безопасности.');
       process.exit(3);
     }
-    console.error(`Запуск остановлен: не задана METRICS_SALT (не короче ${METRICS_SALT_MIN} знаков), нет ключа модели или тексты для участника (согласие, реплики бота) не окончательные при TITRY_RELEASE_REAL_DATA=1, голос не выключен (TITRY_VOICE=off) при TITRY_RELEASE_REAL_DATA=1, неверный допуск закрытого теста (TITRY_CLOSED_TEST, TITRY_ALLOWED_CHATS, TITRY_STORIES_PER_DAY от 1 до 1000, TITRY_MODEL_CONCURRENCY от 1 до 100, TITRY_MODEL_WAIT_MS до 30000; при TITRY_RELEASE_REAL_DATA=1 — обязателен закрытый режим), не проверены контакты помощи (config/help.json), не найден Playwright, не запускается Chromium (TITRY_CHROMIUM) или ffmpeg (FFMPEG), не подтверждена очистка временных файлов, хранилище отметок о согласии (data/consent.jsonl) или хранилище запретов (${KEY_ENV}, ${KEY_VERSION_ENV}). Задачи не принимаются. Остатки tmp и файл хранилища не удаляйте вручную без владельца кода.`);
+    console.error(`Запуск остановлен: не задана METRICS_SALT (не короче ${METRICS_SALT_MIN} знаков), нет ключа модели или тексты для участника (согласие, реплики бота) не окончательные при TITRY_RELEASE_REAL_DATA=1, голос не выключен (TITRY_VOICE=off) при TITRY_RELEASE_REAL_DATA=1, неверный допуск закрытого теста (TITRY_CLOSED_TEST, TITRY_ALLOWED_CHATS, TITRY_STORIES_PER_DAY от 1 до 1000, TITRY_MODEL_CONCURRENCY от 1 до 100, TITRY_MODEL_WAIT_MS до 30000, TITRY_STORIES_TOTAL_PER_DAY от 1 до 1000 и файл data/state/admission-day.json; при TITRY_RELEASE_REAL_DATA=1 — обязателен закрытый режим), не проверены контакты помощи (config/help.json), не найден Playwright, не запускается Chromium (TITRY_CHROMIUM) или ffmpeg (FFMPEG), не подтверждена очистка временных файлов, хранилище отметок о согласии (data/consent.jsonl) или хранилище запретов (${KEY_ENV}, ${KEY_VERSION_ENV}). Задачи не принимаются. Остатки tmp и файл хранилища не удаляйте вручную без владельца кода.`);
     process.exit(3);
   }
   const tg = telegram(token);

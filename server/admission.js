@@ -18,6 +18,8 @@ import fs from 'node:fs';
 import { logError } from './errlog.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** take() не смог записать общий счётчик: рассказ не принят, но предел не исчерпан — участнику «попробуй позже». */
+export const STORE_FAILED = Object.freeze({ storeFailed: true });
 const bad = (what) => Object.assign(new Error(`admission: ${what}`), { code: 'admission_config' });
 // Переполнение («9» × 309 → Infinity) и числа выше MAX_SAFE_INTEGER — ошибка, а не «нет предела» (QA PR 40 25230f9).
 const positive = (v, name, max = Number.MAX_SAFE_INTEGER) => {
@@ -75,7 +77,11 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
   // отключения питания даёт отказ старта, а не обнуление). false — записать не удалось, код — в журнал.
   const save = () => {
     if (!file) return true;
-    try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(total.map((x) => x.at))); fs.renameSync(`${file}.tmp`, file); return true; } catch (e) { logError('admission', e); return false; }
+    try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(total.map((x) => x.at))); fs.renameSync(`${file}.tmp`, file); return true; } catch (e) {
+      logError('admission', e);
+      try { fs.rmSync(`${file}.tmp`, { force: true }); } catch { /* остаток tmp не мешает: следующая запись его перезапишет */ }
+      return false;
+    }
   };
   let active = 0;
   const waiting = [];
@@ -85,7 +91,7 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
   };
   return {
     allowed: (chatId) => !allowed || allowed.has(String(chatId)),
-    /** Учесть рассказ участника: отметка для untake; false — предел за 24 часа исчерпан (рассказ не учитывается). */
+    /** Учесть рассказ участника: отметка для untake; false — предел за 24 часа исчерпан; STORE_FAILED — счётчик не записан. */
     take(chatId) {
       if (perDay === Infinity && totalPerDay === Infinity) return {};
       const t = now();
@@ -99,7 +105,7 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
       if (totalPerDay !== Infinity) {
         total.push(mark);
         // Не записали — рассказ не принимается: иначе перезапуск после сбоя диска молча снял бы часть потолка.
-        if (!save()) { total.pop(); return false; }
+        if (!save()) { total.pop(); return STORE_FAILED; }
       }
       if (list) list.push(mark);
       return mark;
@@ -126,6 +132,6 @@ export function makeAdmission({ allowed = null, perDay = Infinity, totalPerDay =
       }
       try { return await fn(); } finally { if (concurrency !== Infinity) release(); }
     },
-    sweep() { const t = now(); total = total.filter((x) => Math.abs(t - x.at) < DAY_MS); for (const [k, v] of taken) if (!v.some((x) => t - x.at < DAY_MS)) taken.delete(k); },
+    sweep() { const t = now(); total = total.filter((x) => Math.abs(t - x.at) < DAY_MS); for (const [k, v] of taken) if (!v.some((x) => Math.abs(t - x.at) < DAY_MS)) taken.delete(k); },
   };
 }
