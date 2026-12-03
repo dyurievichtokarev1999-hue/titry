@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { renderEpisode, closeRenderer } from '../server/render.js';
-import { DEFAULT_DURATION } from '../engine/draw.js';
+import { DEFAULT_DURATION, botMark, checkBotHandle } from '../engine/draw.js';
 
 let available = true;
 try { createRequire(import.meta.url)('playwright'); execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); execFileSync('ffprobe', ['-version'], { stdio: 'ignore' }); } catch { available = false; }
@@ -29,7 +29,7 @@ test('ежедневный ролик: 24 с, 720×1280, звук, постер 
     await renderEpisode(ex.episode, {
       story: ex.story, outPath: out, posterPath: poster,
       preset: process.env.BOT_PRESET || 'standard',
-      watermark: process.env.BOT_WATERMARK ?? 'сделано в титрах',
+      watermark: botMark(checkBotHandle(process.env.TITRY_BOT_HANDLE)),
     });
     const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', out]).toString());
     const v = probe.streams.find((s) => s.codec_type === 'video');
