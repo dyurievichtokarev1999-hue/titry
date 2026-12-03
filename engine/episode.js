@@ -592,6 +592,7 @@ export function otherNames(story) {
 
 /** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
 const sameName = (w, n) => {
+  if (w === n) return true; // точное совпадение — и для двухбуквенных имён («Ян»)
   if (w.length < 3 || Math.abs(w.length - n.length) > 2) return false;
   const need = Math.max(2, Math.min(w.length, n.length) - 1);
   return w.slice(0, need) === n.slice(0, need);

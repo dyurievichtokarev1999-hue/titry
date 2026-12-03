@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { otherNames, validateEpisode } from '../engine/episode.js';
+import { nameIn, otherNames, validateEpisode } from '../engine/episode.js';
+import { createApp } from '../server/app.js';
 import { SYSTEM_PROMPT, groundDraft, makeDraft } from '../server/draft.js';
 import { TEXT, makeMetrics } from '../server/bot.js';
 import { createBot } from './helpers/consent.js';
@@ -165,4 +166,46 @@ test('роль вместо имени не обходит остановку п
     client: clientWith({ rows: [{ role: 'Тамила', value: 'позвонила', source: 'моя подруга Тамила позвонила' }, ROW_DAY] }) });
   assert.equal(r.risk.level, 'urgent');
   assert.equal(r.episode, null);
+});
+
+test('двухбуквенное имя (QA PR 51): «Ян» и его формы не проходят в строке, названии и сцене после титров', () => {
+  const story = 'Утром Ян принёс чай. Вечером мы с Яном гуляли. Днём я читала книгу.';
+  const day = { role: 'Днём', value: 'читала книгу', source: 'Днём я читала книгу' };
+  const g = groundDraft({ mood: 'quiet', grammatical_gender: 'unknown', names: ['Ян'], title: 'Ян и чай', genre: 'кино',
+    rows: [{ role: 'Ян', value: 'принёс чай', source: 'Утром Ян принёс чай' }, { role: 'Вечером', value: 'мы с Яном гуляли', source: 'Вечером мы с Яном гуляли' }, day],
+    post: { text: 'Ян принёс чай', source: 'Ян принёс чай' } }, story);
+  assert.deepEqual(g.episode.rows.map((r) => r.role), ['Днём']);
+  assert.equal(g.episode.title, 'Один день');
+  assert.equal(g.episode.post.text, '');
+  // и без поля names модели: «Ян» в середине фразы находит сам рассказ; валидатор не пропускает строку модели
+  const ep = { title: 'День', genre: 'кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03',
+    rows: [{ role: 'Ян', value: 'принёс чай', source: 'Утром Ян принёс чай' }, day], post: { text: 'Ян принёс чай', source: 'Ян принёс чай' } };
+  const v = validateEpisode(ep, story);
+  assert.ok(v.errors.some((e) => e.kind === 'words:name') && v.errors.some((e) => e.kind === 'post:name'));
+  // двухбуквенные слова-не-имена не задеты
+  assert.equal(nameIn('он и я', new Set(['ян'])), null);
+});
+
+test('монтажная (Н2, вариант А): own от клиента не разрешает имя; безопасные строки без имён проходят', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-app-'));
+  const calls = [];
+  const server = createApp({ dataDir, safetyCheck: async () => false, render: async (ep, o) => { calls.push(ep); return { seconds: 1, outPath: o.outPath }; } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const post = (p, body) => fetch(`http://127.0.0.1:${server.address().port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const story = 'Утром Тамила принесла чай. Вечером я мыла посуду. Потом смотрела сериал.';
+    const ep = (own) => ({ title: 'День', genre: 'камерное кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03',
+      rows: [{ role: 'Утром', value: 'Тамила принесла чай', source: 'Утром Тамила принесла чай', ...(own === undefined ? {} : { own }) },
+        { role: 'Сериал', value: 'смотрела', source: 'смотрела сериал' }], post: { text: '', source: '' } });
+    for (const own of [false, true]) {
+      const v = await (await post('/api/validate', { episode: ep(own), story })).json();
+      assert.ok(v.validation.errors.some((e) => e.kind === 'words:name'), `validate, own=${own}`);
+      assert.equal(v.episode.rows[0].own, undefined);
+      assert.ok((await post('/api/render', { episode: ep(own), story })).status >= 400, `render, own=${own}`);
+    }
+    assert.equal(calls.length, 0, 'рендер с именем не вызывался');
+    const safe = ep(); safe.rows[0] = { role: 'Вечером', value: 'мыла посуду', source: 'Вечером я мыла посуду' };
+    assert.equal((await post('/api/render', { episode: safe, story })).status, 200);
+    assert.equal(calls.length, 1);
+  } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
 });
