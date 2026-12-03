@@ -619,6 +619,8 @@ export function createBot({
 
   // Сессия ещё та же: не удалена через /delete и не заменена новой после истечения срока.
   const alive = (chatId, s) => sessions.get(chatId) === s;
+  // Доставка n с призывом удержана тревогой из окна (heavy — ролик уже без призыва, его ничто не держит).
+  const heldHeavy = (s, n, heavy = false) => !heavy && n > 0 && (s.heavyFrom || 0) >= n;
 
   // ── Подтверждения до приёма рассказа (комплект для юриста v2, пакет согласия v8, 2.1) ──
   // Состояние подтверждений — в памяти сессии (s.consent); отметки о согласии и отзыве — ещё и в отдельном хранилище
@@ -1030,8 +1032,10 @@ export function createBot({
     // Тяжёлый рассказ (флаг модели или локальный concern, в том числе внесённый правкой) — обычные титры: без крупного
     // призыва переслать и без жанровой подписи (решение координатора 03.12); метка в углу остаётся. До проверки модели:
     // проверяется ровно то, что попадёт в ролик.
-    const heavy = risk.level !== 'none' || gate.hasConcern(s.scope, original);
-    if (heavy && Object.values(GENRES).some((x) => x.label === ep.genre)) ep.genre = s.episode.genre = MOODS[ep.mood].genre; // и в карточке черновика
+    let heavy = risk.level !== 'none' || gate.hasConcern(s.scope, original);
+    // жанровая подпись → подпись плёнки, и в карточке черновика
+    const resetGenre = (e) => { if (Object.values(GENRES).some((x) => x.label === e.genre)) e.genre = s.episode.genre = MOODS[e.mood].genre; };
+    if (heavy) resetGenre(ep);
     // Модельная проверка перед рендером — одна, на всём, что попадёт в ролик (условие 1): рассказ со всеми правками
     // (расшифровки, подписи, «/текст» уже в нём) и итоговые строки титров. Рендер стартует только после её результата.
     s.stage = 'rendering';
@@ -1039,6 +1043,7 @@ export function createBot({
     // Номер доставки: отмена (s.veto) действует на все доставки с номером не больше своего, начатые до неё;
     // новое «Смотреть титры» после отмены — новая доставка, отмена на неё не переносится.
     const myDelivery = s.deliveries = (s.deliveries || 0) + 1;
+    s.renderHeavy = heavy; // для ответов окна: ролик этой доставки уже без призыва
     const cancelled = () => (s.veto || 0) >= myDelivery;
     s.delivering = (s.delivering || 0) + 1;
     try {
@@ -1095,6 +1100,8 @@ export function createBot({
         if (!current()) return STALE;
         // Предел активного рендера: отсчёт от старта в слоте; слот свободен только после выхода процесса или SIGKILL.
         slotStart = Date.now();
+        // Тревога, пришедшая до старта рендера (проверка, очередь), учитывается сразу: ролик собирается без призыва.
+        if (!heavy && heldHeavy(s, myDelivery)) { heavy = true; s.renderHeavy = true; resetGenre(ep); }
         return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, cta: !heavy, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
       });
       queue = job.catch(() => {});
@@ -1128,8 +1135,8 @@ export function createBot({
         // Сообщение окна, по которому модель не ответила, отменило ролик (Б2, вариант А): ответ уже отправлен.
         if (cancelled()) { if (current()) s.stage = 'draft'; return false; }
         // Тревожное сообщение за время сборки, а ролик собран с призывом: не отправляем (черновик и ▶ остаются).
-        if (!heavy && (s.heavyFrom || 0) >= myDelivery) {
-          if (current()) { s.stage = 'draft'; await sendSafe(chatId, TEXT.heavyHeld); }
+        if (!heavy && heldHeavy(s, myDelivery)) {
+          if (current()) { s.stage = 'draft'; resetGenre(ep); await sendSafe(chatId, TEXT.heavyHeld); }
           return false;
         }
         return current();
@@ -1189,7 +1196,9 @@ export function createBot({
   //  - текст (не эмодзи, не команда, не короткое «ок/спасибо») → отправка ролика ждёт одной модельной проверки
   //    этого сообщения до применения её результата: опасно → отмена и экран остановки; «неизвестно» и после повтора
   //    (или истёк предел ожидания) → ролика нет: «не получилось», при локальном concern — и контакты (Б2, вариант А);
-  //  - concern без опасности по модели → блок помощи, ролик уходит (он сделан из проверенного рассказа).
+  //  - concern без опасности по модели → блок помощи; рассказ становится тяжёлым (решение координатора 03.12): ролик,
+  //    собранный с призывом переслать, не уходит, следующий ▶ собирает без призыва; собранный без призыва — уходит.
+  //    Локальный concern без ответа модели тоже отмечает рассказ тяжёлым (ролика при «неизвестно» нет и так).
   // Удержание: Map промис → локальный уровень сообщения (по нему решается истечение предела ожидания).
   // Бюджет ожидания привязан к зарегистрированной проверке (КРИТИКА PR 16, п. 3): один вызов + один повтор
   // (checkBudgetMs от регистрации). Жёсткий общий предел — holdWaitMs от начала окна, время очереди и рендера не считается
@@ -1242,12 +1251,13 @@ export function createBot({
           else r = { kind: 'unknown', code: g.code, help: level === 'concern' || !!g.refusal };
         } catch { r = { kind: 'unknown', code: 'error', help: level === 'concern' }; }
       }
+      // Тревога в окне доставки (локальный concern или отказ модели): рассказ тяжёлый — следующий ▶ без призыва.
+      if (r.kind !== 'urgent' && (level === 'concern' || r.help) && alive(chatId, s) && consentDone(s) && (s.originalStory || s.story)) {
+        gate.markConcern(s.scope, s.originalStory || s.story);
+      }
       if (r.kind === 'urgent') { s.story = body; s.originalStory = body; applyStop(s); } // запрет — на это сообщение
-      else if (r.kind === 'concern') {
-        // Тревога в окне доставки: рассказ тяжёлый — идущий ролик с призывом не уходит, следующий ▶ соберёт его без призыва.
-        if (s.originalStory || s.story) gate.markConcern(s.scope, s.originalStory || s.story);
-        s.heavyFrom = s.deliveries || 0;
-      } else if (r.kind === 'unknown') {
+      else if (r.kind === 'concern') s.heavyFrom = s.deliveries || 0; // идущий ролик с призывом не уходит
+      else if (r.kind === 'unknown') {
         // Ролика нет: отменяются все идущие доставки. fresh — отмена новая (иначе «не получилось» уже отправлено).
         r.fresh = !!s.delivering && (s.veto || 0) < (s.deliveries || 0); // ролик уже ушёл — «не получилось» не шлём
         if (r.fresh) s.vetoHelp = r.help; // были ли контакты в ответе об отмене
@@ -1268,7 +1278,7 @@ export function createBot({
     const own = body ? assessRisk(body).level : 'none';
     const cont = body ? continuationLevel(seenStory(s), body) : 'none';
     const level = cont !== 'none' ? cont : own;
-    if (level === 'none' && trivial(body)) return consentDone(s) && !s.forgetAfter ? sendSafe(chatId, TEXT.rendering) : undefined;
+    if (level === 'none' && trivial(body)) return consentDone(s) && !s.forgetAfter && !heldHeavy(s, s.deliveries || 0, s.renderHeavy) ? sendSafe(chatId, TEXT.rendering) : undefined;
     const epoch = s.deliveryEpoch || 0;
     // Самостоятельное сообщение проверяется без прежнего рассказа (QA PR 16, п. 2).
     const hold = decide(chatId, s, body, level, cont !== 'none' ? continuationContext(seenStory(s), body) : body);
@@ -1302,7 +1312,7 @@ export function createBot({
       return logSafety({ level: 'concern', at: 'rendering' });
     }
     // «Собираю ролик» (и эхо) — только если ролик ещё может уйти: противоречивых обещаний нет.
-    const stillDelivering = () => s.delivering && consentDone(s) && !s.forgetAfter && (s.deliveryEpoch || 0) === epoch && (s.veto || 0) < (s.deliveries || 0) && s.verdict !== 'blocked';
+    const stillDelivering = () => s.delivering && consentDone(s) && !s.forgetAfter && (s.deliveryEpoch || 0) === epoch && (s.veto || 0) < (s.deliveries || 0) && s.verdict !== 'blocked' && !heldHeavy(s, s.deliveries || 0, s.renderHeavy);
     if (!stillDelivering()) return;
     if (echo) await sendSafe(chatId, echo); // эхо расшифровки — только при безопасном исходе и необязательно
     if (stillDelivering()) return sendSafe(chatId, TEXT.rendering);
