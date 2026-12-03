@@ -1,5 +1,5 @@
 // Темы C («Комедия дня») и T («Трейлер обычного дня»): собственный синтез по заданию
-// Саунд-дизайнера GPT v1 от 03.12.2026. Только осцилляторы, огибающие и шум с seed — без семплов.
+// Саунд-дизайнера GPT v1 и cue-map v2 от 03.12.2026. Только осцилляторы, огибающие и шум с seed — без семплов.
 // Запуск: node scripts/music-themes.js [--stems папка] — пишет assets/audio/{comedy,trailer}.wav и themes.json.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,11 +8,15 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { timeline } from '../engine/draw.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '2.0.0';
 export const SEED = 20261203;
 export const SR = 48000;
 export const FRAMES = SR * 24; // 1 152 000
-export const POST_FROM = 21.6; // с этой секунды звучат только ноты сцены после титров
+// Опоры рендера (timeline v1, 24 с): знак «Конец сцены» и сцена после титров.
+const T1 = timeline(24);
+export const SIGN_AT = T1.rollEnd; // 17,8
+export const POST_FROM = T1.postStart; // 20,6: с этой секунды звучат только ноты сцены после титров
+const FADE = [22.8, 23.8]; // выходной спад, затем ноль до 24,0
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUDIO = path.join(ROOT, 'assets', 'audio');
 
@@ -75,9 +79,11 @@ const click = (bus, noise, gain) => bus.note(0, 0.035, (t) => (noise() * 2 - 1) 
 const endTones = (bus, at, gain) => [[at, 660], [at + 0.35, 880]].forEach(([t0, f]) =>
   bus.note(t0, 0.11, (t) => Math.sin(TAU * f * t) * env(t, { a: 8, d: 100, s: 0, r: 0 }, 0.11), gain));
 
+const C_D4 = 17.4, C_END = 17.7, C_POST = [21.3, 22.5]; // C: тихий D4, тишина основной музыки, ноты post
+
 function comedy({ post, noise }) {
   const music = new Bus(), sign = new Bus();
-  const B = 0.6, BAR = 2.4; // 100 BPM, 4/4, 10 тактов
+  const B = 0.6, BAR = 2.4; // 100 BPM, 4/4: такты 1–7 полные, такт 8 сокращён
   const PLUCK = { a: 5, d: 80, s: 0, r: 100 };
   let side = 1;
   const pluck = (t0, n, g = 1, isPost = false) => {
@@ -94,12 +100,12 @@ function comedy({ post, noise }) {
   const motifB = (bar) => { const t = bar * BAR; pluck(t, 'A4'); pluck(t + 1.5 * B, 'B4'); };
   motifA(0, false, 0.12); motifB(1); motifA(2); motifB(3); motifA(4); motifB(5);
   motifA(6, true); // такт 7 (14,4 с): ожидаемая нота пропущена, бас остаётся
-  pluck(7 * BAR, 'A4'); // такт 8: одна A4
-  // Такт 9: тихий D4, затухание к 20,3 с.
+  pluck(7 * BAR, 'A4'); // такт 8 сокращён: A4 и бас в 16,8
+  // Вместо такта 9: тихий D4 в 17,4, атака 20 мс, удержание до 100 мс, release 200 — тишина к 17,7.
   const fD4 = hz(N.D4);
-  music.note(8 * BAR, 1.1, (t) => (Math.sin(TAU * fD4 * t) + 0.3 * tri(TAU * fD4 * t)) * env(t, { a: 20, d: 0, s: 1, r: 600 }, 0.5), db(-6));
-  // Бас: синус на первую долю, 350 мс, на 10 дБ ниже мелодии. Такт 10 без баса: там только ноты post.
-  ['D3', 'D3', 'B2', 'B2', 'G2', 'G2', 'A2', 'A2', 'D3'].forEach((n, bar) => {
+  music.note(C_D4, 0.3, (t) => (Math.sin(TAU * fD4 * t) + 0.3 * tri(TAU * fD4 * t)) * env(t, { a: 20, d: 0, s: 1, r: 200 }, 0.1), db(-6));
+  // Бас: синус на первую долю тактов 1–8, 350 мс, на 10 дБ ниже мелодии.
+  ['D3', 'D3', 'B2', 'B2', 'G2', 'G2', 'A2', 'A2'].forEach((n, bar) => {
     const f = hz(N[n]);
     music.note(bar * BAR, 0.43, (t) => Math.sin(TAU * f * t) * env(t, { a: 12, d: 0, s: 1, r: 80 }, 0.35), db(-10));
   });
@@ -107,15 +113,18 @@ function comedy({ post, noise }) {
   for (let bar = 1; bar <= 6; bar++) for (const beat of [1, 3]) {
     music.note(bar * BAR + beat * B, 0.025, (t) => (noise() * 2 - 1) * env(t, { a: 3, d: 22, s: 0, r: 0 }, 0.025), db(-14) * 2.5, 0, bandpass(700, 2500));
   }
-  pluck(21.9, 'E5', db(-6), true); pluck(22.5, 'D5', db(-6), true); // такт 10: только при непустом post
+  pluck(C_POST[0], 'E5', db(-6), true); pluck(C_POST[1], 'D5', db(-6), true); // только при непустом post; тишина к 22,7
   click(sign, noise, db(-8));
-  endTones(sign, 20.7, db(-5));
-  return { music, sign, fadeFrom: 23.6 };
+  endTones(sign, SIGN_AT, db(-5));
+  // Хвост ФВЧ после D4 держится ещё ~40 мс на уровне младшего бита: гасим основную музыку к 17,7 ровно.
+  return { music, sign, cut: C_END - 0.012 };
 }
+
+const CUT = 17.4; // обрыв T за 12 мс: кадры 835200–835776
 
 function trailer({ post, noise }) {
   const music = new Bus(), sign = new Bus();
-  const B = 0.75, BAR = 3; // 80 BPM, 4/4, 8 тактов
+  const B = 0.75, BAR = 3; // 80 BPM, 4/4: такты 1–5 полные, такт 6 сокращён
   const PULSE = { a: 10, d: 120, s: 0, r: 130 };
   const pulse = (t0, n, g = 1) => {
     const f = hz(N[n]);
@@ -125,46 +134,47 @@ function trailer({ post, noise }) {
   pulse(BAR, 'D3'); pulse(BAR + 2 * B, 'A3'); // такт 2
   const seq = ['D3', 'A3', 'C4', 'A3'];
   for (let bar = 2; bar <= 3; bar++) seq.forEach((n, k) => pulse(bar * BAR + k * B, n)); // такты 3–4 четвертями
-  for (let k = 0; k < 20; k++) pulse(4 * BAR + k * B / 2, seq[k % 4], k % 2 ? db(-3) : 1); // такты 5–6 и половина 7 восьмыми
+  for (let k = 0; k < 14; k++) pulse(4 * BAR + k * B / 2, seq[k % 4], k % 2 ? db(-3) : 1); // такт 5 и 15,0–16,875 восьмыми
   // Подкладка: синус D3+A3 с такта 2, E4 в тактах 4–6; атака 600, release 800; на 12 дБ ниже пульса, моно.
   const pad = (t0, gate, freqs) => music.note(t0, gate + 0.8, (t) => freqs.reduce((s, f) => s + Math.sin(TAU * f * t), 0) / freqs.length * env(t, { a: 600, d: 0, s: 1, r: 800 }, gate), db(-12));
-  pad(BAR, 19.5 - BAR, [hz(N.D3), hz(N.A3)]);
-  pad(3 * BAR, 3 * BAR, [hz(N.E4)]);
-  // Рост: шум 0,8–2,2 кГц, от тишины к −18 дБ к пульсу за 9–18 с.
-  music.note(9, 10.5, (t) => (noise() * 2 - 1) * Math.min(1, t / 9), db(-18) * 3, 0, bandpass(800, 2200));
+  pad(BAR, CUT - BAR, [hz(N.D3), hz(N.A3)]);
+  pad(3 * BAR, CUT - 3 * BAR, [hz(N.E4)]);
+  // Рост: шум 0,8–2,2 кГц, от тишины к −18 дБ к пульсу за 9,0–17,2 с.
+  music.note(9, CUT - 9 + 0.1, (t) => (noise() * 2 - 1) * Math.min(1, t / 8.2), db(-18) * 3, 0, bandpass(800, 2200));
   if (post) {
     const f = hz(N.D4);
-    music.note(21.6, 0.8, (t) => (Math.sin(TAU * f * t) + 0.3 * tri(TAU * f * t)) * env(t, { a: 40, d: 700, s: 0, r: 0 }, 0.74), db(-3));
+    music.note(POST_FROM, 0.8, (t) => (Math.sin(TAU * f * t) + 0.3 * tri(TAU * f * t)) * env(t, { a: 40, d: 700, s: 0, r: 0 }, 0.74), db(-3));
   }
   click(sign, noise, db(-8));
-  endTones(sign, 20.7, db(-5));
-  return { music, sign, cut: 19.5 };
+  endTones(sign, SIGN_AT, db(-5));
+  return { music, sign, cut: CUT };
 }
 
 export const THEMES = {
-  comedy: { id: 'comedy', code: 'C', title: 'Не туда положили', file: 'comedy.wav', gain: 0.54, build: comedy,
-    params: { bpm: 100, meter: '4/4', bars: 10, key: 'D major, пентатоника D–E–F#–A–B', tuning: 'A4=440' } },
-  trailer: { id: 'trailer', code: 'T', title: 'Сейчас найдётся', file: 'trailer.wav', gain: 0.415, build: trailer,
-    params: { bpm: 80, meter: '4/4', bars: 8, key: 'D dorian, основа D–A–C–E', tuning: 'A4=440', cutAt: 19.5 } },
+  comedy: { id: 'comedy', code: 'C', title: 'Не туда положили', file: 'comedy.wav', gain: 0.59, build: comedy,
+    params: { bpm: 100, meter: '4/4', form: 'такты 1–7 полные, такт 8 сокращён (A4 16,8; D4 17,4–17,7), знак, пауза, post', key: 'D major, пентатоника D–E–F#–A–B', tuning: 'A4=440' } },
+  trailer: { id: 'trailer', code: 'T', title: 'Сейчас найдётся', file: 'trailer.wav', gain: 0.43, build: trailer,
+    params: { bpm: 80, meter: '4/4', form: 'такты 1–5 полные, такт 6 сокращён (пульсы до 16,875), обрыв 17,4, знак, пауза, post', key: 'D dorian, основа D–A–C–E', tuning: 'A4=440', cutAt: CUT } },
 };
 
 /** Каналы темы: { music: [L, R], sign: [L, R], mix: [L, R] }. post=false — без нот сцены после титров. */
 export function renderTheme(id, { post = true } = {}) {
   const th = THEMES[id];
-  const { music, sign, cut, fadeFrom } = th.build({ post, noise: rng(SEED) });
+  const { music, sign, cut } = th.build({ post, noise: rng(SEED) });
   const hp = [biquad('hp', 45, Math.SQRT1_2), biquad('hp', 45, Math.SQRT1_2)];
   const out = { music: [music.L, music.R], sign: [sign.L, sign.R], mix: [new Float64Array(FRAMES), new Float64Array(FRAMES)] };
-  const end = FRAMES - 0.2 * SR; // последние 0,2 с — ноль
+  const at = (sec) => Math.round(sec * SR);
+  const [cutI, postI, fadeI, endI] = [at(cut ?? 24), at(POST_FROM), at(FADE[0]), at(FADE[1])];
+  const cutN = at(0.012), fadeN = endI - fadeI;
   for (let ch = 0; ch < 2; ch++) {
     const m = out.music[ch], s = out.sign[ch];
     for (let i = 0; i < FRAMES; i++) {
-      const t = i / SR;
       let x = hp[ch](m[i]);
-      if (cut !== undefined && t >= cut && t < POST_FROM) x *= t < cut + 0.012 ? 0.5 + 0.5 * Math.cos(Math.PI * (t - cut) / 0.012) : 0; // обрыв за 12 мс
+      // Обрыв основной музыки (поднятый косинус за 12 мс) действует только до post.
+      if (i >= cutI && i < postI) x *= i < cutI + cutN ? 0.5 + 0.5 * Math.cos(Math.PI * (i - cutI) / cutN) : 0;
       m[i] = x * th.gain; s[i] *= th.gain;
-      let y = m[i] + s[i];
-      if (fadeFrom !== undefined && t >= fadeFrom) y *= Math.max(0, 1 - (t - fadeFrom) / 0.2);
-      out.mix[ch][i] = i >= end ? 0 : y;
+      const y = m[i] + s[i];
+      out.mix[ch][i] = i < fadeI ? y : i < endI ? y * (1 - (i - fadeI) / fadeN) : 0;
     }
   }
   return out;
@@ -202,33 +212,23 @@ export function measure(file) {
   };
 }
 
-// Сверка cue-map: точки задания v1 и фактические границы кадров рендера (timeline v1, 24 с, 30 кадров/с).
+// cue-map v2: границы кадров рендера (timeline v1, 24 с, 30 кадров/с) и точки тем, привязанные к ним.
 export function cueMap() {
-  const T = timeline(24);
+  const T = T1;
   const render = {
     titleIn: T.fadeIn, rollStart: T.titleHold, endSceneCenter: T.rollEnd, blackStart: T.blackStart,
     textGone: +(T.blackStart + T.sceneFade).toFixed(3), postStart: T.postStart, postFull: +(T.postStart + T.postFadeIn).toFixed(3),
     fadeOut: T.duration - T.fadeOut, end: T.duration,
-    // Фейды, которые рендер накладывает на любую дорожку (server/render.js): гасят щелчок в 0 с и часть post.
+    // Фейды, которые рендер сейчас накладывает на любую дорожку (server/render.js). Для C и T при подключении
+    // их нужно отключить: иначе щелчок в 0 с не слышен, post C тише задания и спадов два.
     audioFadeInUntil: 0.6, audioFadeOutFrom: +(T.duration - 2.6).toFixed(3), audioFadeOutUntil: +(T.duration - 0.2).toFixed(3),
   };
-  // Опоры задания → рендера; между ними время растягивается пропорционально.
-  const anchors = [[0, 0], [2.4, render.rollStart], [20.7, render.endSceneCenter], [POST_FROM, render.postStart], [24, 24]];
-  const warp = (x) => {
-    const k = anchors.findIndex(([a], j) => j > 0 && x <= a);
-    const [a0, b0] = anchors[k - 1], [a1, b1] = anchors[k];
-    return +(b0 + (x - a0) * (b1 - b0) / (a1 - a0)).toFixed(3);
+  const cues = {
+    click: 0, firstNote: 0.12, cBar7Skip: 14.4, cBar8: 16.8, cD4: C_D4, cD4End: C_END, tEighths: 12, tLastPulse: 16.875,
+    tCut: CUT, tCutEnd: CUT + 0.012, sign1: SIGN_AT, sign2: +(SIGN_AT + 0.35).toFixed(3), signEnd: +(SIGN_AT + 0.46).toFixed(3),
+    post: POST_FROM, cPostE5: C_POST[0], cPostD5: C_POST[1], cPostEnd: +(C_POST[1] + 0.2).toFixed(3), tPostEnd: +(POST_FROM + 0.8).toFixed(3), fadeFrom: FADE[0], zeroFrom: FADE[1],
   };
-  const spec = {
-    'C, вступление мелодии': 0.12, 'C, начало деталей (такт 2)': 2.4, 'C, пропуск ноты (такт 7)': 14.4, 'C, тихий D4 (такт 9)': 19.2,
-    'C, конец D4': 20.3, 'T, начало восьмых (такт 5)': 12, 'T, обрыв': 19.5, 'знак «Конец сцены», 1-й тон': 20.7,
-    'post, начало': POST_FROM, 'C, post E5': 21.9, 'C, post D5': 22.5, 'C, затухание': 23.6, 'тишина': 23.8,
-  };
-  const proposed = Object.fromEntries(Object.entries(spec).map(([k, v]) => [k, warp(v)]));
-  // Знак — звуковой жест, а не время кадра: промежуток 350 мс между тонами не растягивается.
-  spec['знак «Конец сцены», 2-й тон'] = 21.05;
-  proposed['знак «Конец сцены», 2-й тон'] = +(proposed['знак «Конец сцены», 1-й тон'] + 0.35).toFixed(3);
-  return { render, anchors, spec, proposed };
+  return { version: 2, timing: T.variant, render, cues };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -236,7 +236,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const stems = si > 0 && process.argv[si + 1] ? path.resolve(process.argv[si + 1]) : null;
   const manifest = {
     version: VERSION, generator: 'scripts/music-themes.js', seed: SEED,
-    author: 'Claude-код, собственный синтез по заданию Саунд-дизайнера GPT v1 (03.12.2026)',
+    author: 'Claude-код, собственный синтез по заданию Саунд-дизайнера GPT v1 и cue-map v2 (03.12.2026)',
     provenance: 'Все звуки синтезированы этим скриптом: осцилляторы sine/triangle, огибающие ADSR, шум mulberry32 с seed, фильтры RBJ. Внешних семплов, записей, голоса и чужих мелодий нет.',
     license: 'assets/audio/LICENSE-themes.txt',
     format: { container: 'WAV PCM', bitsPerSample: 24, sampleRate: SR, channels: 2, frames: FRAMES },

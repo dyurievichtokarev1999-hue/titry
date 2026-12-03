@@ -1,8 +1,8 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "generator": "scripts/music-themes.js",
   "seed": 20261203,
-  "author": "Claude-код, собственный синтез по заданию Саунд-дизайнера GPT v1 (03.12.2026)",
+  "author": "Claude-код, собственный синтез по заданию Саунд-дизайнера GPT v1 и cue-map v2 (03.12.2026)",
   "provenance": "Все звуки синтезированы этим скриптом: осцилляторы sine/triangle, огибающие ADSR, шум mulberry32 с seed, фильтры RBJ. Внешних семплов, записей, голоса и чужих мелодий нет.",
   "license": "assets/audio/LICENSE-themes.txt",
   "format": {
@@ -12,19 +12,19 @@
     "channels": 2,
     "frames": 1152000
   },
-  "postFrom": 21.6,
+  "postFrom": 20.6,
   "themes": {
     "comedy": {
       "code": "C",
       "title": "Не туда положили",
       "file": "assets/audio/comedy.wav",
-      "sha256": "37f42d7960773a653e089d7bb1e73105dfa80438f0bba54b1b9d6ba9ec0c6adc",
+      "sha256": "4b7ad689b217cd1ee5b54e7ce8bc62d25218f1b1d753bbd5eecf070d73542a63",
       "bytes": 6912044,
-      "gain": 0.54,
+      "gain": 0.59,
       "params": {
         "bpm": 100,
         "meter": "4/4",
-        "bars": 10,
+        "form": "такты 1–7 полные, такт 8 сокращён (A4 16,8; D4 17,4–17,7), знак, пауза, post",
         "key": "D major, пентатоника D–E–F#–A–B",
         "tuning": "A4=440"
       },
@@ -34,12 +34,12 @@
         "sampleRate": 48000,
         "channels": 2,
         "bitsPerSample": 24,
-        "lufsI": -17.95,
-        "truePeakDbtp": -3.7,
-        "lraLu": 11.4,
+        "lufsI": -18.05,
+        "truePeakDbtp": -2.93,
+        "lraLu": 11.9,
         "mono": {
-          "lufsI": -20.97,
-          "truePeakDbtp": -4.18
+          "lufsI": -21.07,
+          "truePeakDbtp": -3.41
         }
       }
     },
@@ -47,16 +47,16 @@
       "code": "T",
       "title": "Сейчас найдётся",
       "file": "assets/audio/trailer.wav",
-      "sha256": "bb89d9a2cdf7223463f68ad0e6e35d9f16611407203ee498485c2a098d5f23e7",
+      "sha256": "6d4f3962d2e4d0be55374df1b50f0f16f47d5b676f5ba5f34295dfe4add3bfd3",
       "bytes": 6912044,
-      "gain": 0.415,
+      "gain": 0.43,
       "params": {
         "bpm": 80,
         "meter": "4/4",
-        "bars": 8,
+        "form": "такты 1–5 полные, такт 6 сокращён (пульсы до 16,875), обрыв 17,4, знак, пауза, post",
         "key": "D dorian, основа D–A–C–E",
         "tuning": "A4=440",
-        "cutAt": 19.5
+        "cutAt": 17.4
       },
       "measured": {
         "durationSec": 24,
@@ -64,17 +64,19 @@
         "sampleRate": 48000,
         "channels": 2,
         "bitsPerSample": 24,
-        "lufsI": -18.01,
-        "truePeakDbtp": -4.69,
-        "lraLu": 5.9,
+        "lufsI": -17.99,
+        "truePeakDbtp": -4.35,
+        "lraLu": 13.3,
         "mono": {
-          "lufsI": -21.03,
-          "truePeakDbtp": -4.69
+          "lufsI": -21,
+          "truePeakDbtp": -4.35
         }
       }
     }
   },
   "cueMap": {
+    "version": 2,
+    "timing": "v1",
     "render": {
       "titleIn": 0.8,
       "rollStart": 3.2,
@@ -89,59 +91,27 @@
       "audioFadeOutFrom": 21.4,
       "audioFadeOutUntil": 23.8
     },
-    "anchors": [
-      [
-        0,
-        0
-      ],
-      [
-        2.4,
-        3.2
-      ],
-      [
-        20.7,
-        17.8
-      ],
-      [
-        21.6,
-        20.6
-      ],
-      [
-        24,
-        24
-      ]
-    ],
-    "spec": {
-      "C, вступление мелодии": 0.12,
-      "C, начало деталей (такт 2)": 2.4,
-      "C, пропуск ноты (такт 7)": 14.4,
-      "C, тихий D4 (такт 9)": 19.2,
-      "C, конец D4": 20.3,
-      "T, начало восьмых (такт 5)": 12,
-      "T, обрыв": 19.5,
-      "знак «Конец сцены», 1-й тон": 20.7,
-      "post, начало": 21.6,
-      "C, post E5": 21.9,
-      "C, post D5": 22.5,
-      "C, затухание": 23.6,
-      "тишина": 23.8,
-      "знак «Конец сцены», 2-й тон": 21.05
-    },
-    "proposed": {
-      "C, вступление мелодии": 0.16,
-      "C, начало деталей (такт 2)": 3.2,
-      "C, пропуск ноты (такт 7)": 12.774,
-      "C, тихий D4 (такт 9)": 16.603,
-      "C, конец D4": 17.481,
-      "T, начало восьмых (такт 5)": 10.859,
-      "T, обрыв": 16.843,
-      "знак «Конец сцены», 1-й тон": 17.8,
-      "post, начало": 20.6,
-      "C, post E5": 21.025,
-      "C, post D5": 21.875,
-      "C, затухание": 23.433,
-      "тишина": 23.717,
-      "знак «Конец сцены», 2-й тон": 18.15
+    "cues": {
+      "click": 0,
+      "firstNote": 0.12,
+      "cBar7Skip": 14.4,
+      "cBar8": 16.8,
+      "cD4": 17.4,
+      "cD4End": 17.7,
+      "tEighths": 12,
+      "tLastPulse": 16.875,
+      "tCut": 17.4,
+      "tCutEnd": 17.412,
+      "sign1": 17.8,
+      "sign2": 18.15,
+      "signEnd": 18.26,
+      "post": 20.6,
+      "cPostE5": 21.3,
+      "cPostD5": 22.5,
+      "cPostEnd": 22.7,
+      "tPostEnd": 21.4,
+      "fadeFrom": 22.8,
+      "zeroFrom": 23.8
     }
   }
 }
