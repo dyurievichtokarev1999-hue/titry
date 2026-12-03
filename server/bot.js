@@ -583,7 +583,7 @@ export function createBot({
 
   function sweep() {
     const limit = Date.now() - SESSION_TTL_MS;
-    for (const [id, s] of sessions) if (s.touched < limit) sessions.delete(id);
+    for (const [id, s] of sessions) if (s.touched < limit) { dropGenreAsk(s); sessions.delete(id); }
   }
 
   async function showDraft(chatId, s) {
@@ -594,6 +594,7 @@ export function createBot({
   // Остановка по безопасности: прежний черновик уничтожается, рассказ запоминается как запрещённый.
   // Состояние остановки применяется синхронно, до любых отправок: сбой отправки не отменяет остановку.
   function applyStop(s) {
+    dropGenreAsk(s); // неотвеченный вопрос о жанре: черновика не было
     s.episode = null;
     s.skeleton = null;
     s.verdict = 'blocked';
@@ -648,6 +649,7 @@ export function createBot({
   // forgotGen — поколение сброшенного черновика: его опасный ответ модели всё равно показывает экран остановки.
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   const forgetStory = (s) => {
+    dropGenreAsk(s);
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
@@ -846,8 +848,9 @@ export function createBot({
     }
     // Н1: вопрос о жанре — только рассказу, который локальная проверка пропустила без замечаний: остановки выше уже
     // отработали, urgent без прежнего рассказа и concern (свой, продолжения или флаг модели) вопроса не получают —
-    // черновик без жанровой подачи, как раньше. Модельная проверка перед рендером остаётся прежней.
-    if (genreChoice && cont === 'none' && assessRisk(story).level === 'none' && !gate.hasConcern(s.scope, story)) {
+    // черновик без жанровой подачи, как раньше. Титры года — тоже без вопроса: жанры написаны для дня.
+    // Модельная проверка перед рендером остаётся прежней.
+    if (genreChoice && s.period === 'day' && cont === 'none' && assessRisk(story).level === 'none' && !gate.hasConcern(s.scope, story)) {
       s.stage = 'genre';
       s.genreAsk = { gen, story, source, cycle, refund };
       return tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(gen) });
@@ -864,11 +867,12 @@ export function createBot({
   async function onGenre(chatId, s, code, id) {
     const ask = s.genreAsk;
     if (!genreOf(code) || !ask || s.stage !== 'genre' || Number(id) !== s.draftId || ask.gen !== s.draftId) {
-      return tg.send(chatId, s.stage === 'help' ? helpMessage('urgent') : say.noDraft);
+      // повторное или устаревшее нажатие черновик не трогает и без ответа; после остановки — экран помощи
+      return s.stage === 'help' ? tg.send(chatId, helpMessage('urgent')) : undefined;
     }
+    if (isBlocked(s, ask.story) || gate.status(s.scope, ask.story).kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' }, ask.cycle); // вопрос снимет applyStop, предел вернётся
     s.genreAsk = null;
     s.stage = 'drafting';
-    if (isBlocked(s, ask.story) || gate.status(s.scope, ask.story).kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' }, ask.cycle);
     if (gate.status(s.scope, ask.story).kind) {
       logError('check', { code: gate.status(s.scope, ask.story).code });
       ask.refund();
@@ -920,7 +924,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
-    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, genre);
+    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, r.modelConcern ? undefined : genre);
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
       if (s.draftId === gen) return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel }, cycle);
@@ -946,6 +950,8 @@ export function createBot({
     // Решение 16.11 (в): флаг модели — мягкий блок с контактами рядом с черновиком, без остановки ролика.
     else if (r.modelConcern) await tg.send(chatId, modelConcernMessage());
     if (!current()) return;
+    // флаг модели (concern) появился уже при жанровом черновике: подпись жанра — прежняя, по плёнке, без жанровой подачи
+    if (genre && r.modelConcern) { r.episode.genre = MOODS[r.episode.mood].genre; genre = undefined; }
     s.episode = r.episode;
     s.verdict = 'ok';
     s.edits = 0;
@@ -1300,6 +1306,7 @@ export function createBot({
   function deleteRequest(chatId, s = sessions.get(chatId), { checkLog = true } = {}) {
     const known = !!(s?.consentedBefore || Object.keys(s?.consent?.given || {}).length || s?.consent?.marking || consentedChats.has(chatId));
     consentedChats.delete(chatId);
+    if (s) dropGenreAsk(s);
     sessions.delete(chatId);
     revokeMarks(chatId);
     (known ? mark(chatId, 'delete', 'withdraw') : checkLog ? withdrawIfLogged(chatId, 'delete') : Promise.resolve()).catch((e) => logError('consent.withdraw', e));
@@ -1355,7 +1362,7 @@ export function createBot({
     const bare = cmd && !cmd.tail && KNOWN_COMMANDS.has(cmd.name) ? cmd.name : null; // «/DELETE», «/delete@бот» — как «/delete»
     // Сброс согласия — синхронно (QA PR 27, п. 1): идущая доставка сразу видит отзыв.
     // /start всегда начинает подтверждения заново: до нового согласия метрик нет, событие «start» не пишется.
-    if (bare === 'start') { dropGenreAsk(s); s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
+    if (bare === 'start') { s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
     if (bare === 'year') {
       dropGenreAsk(s); s.stage = 'idle'; s.period = 'year';
       const logged = logMetric(chatId, 'year');

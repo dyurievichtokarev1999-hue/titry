@@ -237,3 +237,47 @@ test('бот: неотвеченный вопрос не расходует пр
   await b.say(CASES[2].story);
   assert.equal(b.asks().length, 2, 'после черновика предел исчерпан');
 });
+
+test('бот: остановка правкой и /start снимают неотвеченный вопрос и возвращают предел', async () => {
+  const admission = makeAdmission({ perDay: 1 });
+  const b = setup({ admission });
+  await b.say(STORY);
+  await b.bot.handleUpdate({ edited_message: { chat, text: C11 } });
+  assert.equal(b.bot.sessions.get(chat.id).genreAsk, null);
+  await b.say(CASES[1].story);
+  assert.equal(b.asks().length, 2, 'после остановки правкой предел возвращён');
+  await b.say('/start');
+  assert.equal(b.bot.sessions.get(chat.id).genreAsk, null);
+  await b.say(CASES[2].story);
+  assert.equal(b.asks().length, 3, 'после /start предел возвращён');
+});
+
+test('бот: /delete с неотвеченным вопросом возвращает предел', async () => {
+  const admission = makeAdmission({ perDay: 1 });
+  const b = setup({ admission });
+  await b.say(STORY);
+  await b.say('/delete');
+  await b.say(CASES[1].story);
+  assert.equal(b.asks().length, 2);
+});
+
+test('бот: титры года вопроса о жанре дня не получают', async () => {
+  const b = setup();
+  await b.say('/year');
+  await b.say(STORY);
+  assert.equal(b.asks().length, 0);
+  assert.ok(b.drafts.length === 1 && !b.drafts[0].genre);
+});
+
+test('бот: флаг модели при жанровом черновике — подпись жанра снимается, в метриках жанра нет', async () => {
+  const flagged = async (story, o) => {
+    const d = await makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() });
+    return { ...d, modelConcern: true };
+  };
+  const b = setup({ draft: flagged });
+  await b.say(STORY);
+  await b.press(b.buttons()[1].callback_data);
+  const ep = b.bot.sessions.get(chat.id).episode;
+  assert.notEqual(ep.genre, 'Комедия дня');
+  assert.equal(b.logs.find((l) => l.event === 'draft').data.genre, undefined);
+});
