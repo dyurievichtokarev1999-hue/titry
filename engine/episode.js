@@ -590,23 +590,38 @@ export function otherNames(story) {
   return out;
 }
 
+/** Служебные слова не бывают именем, даже с заглавной («Но устала», «Он спал»). */
+const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну', 'вот', 'ой', 'ах', 'ох', 'на', 'по', 'за', 'до', 'от', 'из', 'со', 'ко', 'об', 'во', 'то']);
+/** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
+const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
 /** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
 const sameName = (w, n) => {
   if (w === n) return true; // точное совпадение — и для двухбуквенных имён («Ян»)
+  if (n.length === 2) return w.startsWith(n) && SHORT_NAME_END.test(w.slice(2));
   if (w.length < 3 || Math.abs(w.length - n.length) > 2) return false;
   const need = Math.max(2, Math.min(w.length, n.length) - 1);
   return w.slice(0, need) === n.slice(0, need);
 };
 
-/** Слово-имя в тексте (любой падеж) или null. */
+/** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
 export function nameIn(text, names) {
-  if (!names.size) return null;
-  return wordsOf(String(text || '')).find((w) => [...names].some((n) => sameName(w, n))) || null;
+  const known = [...names].filter((n) => n.length >= 2 && !NOT_NAME.has(n));
+  if (!known.length) return null;
+  return wordsOf(String(text || '')).find((w) => known.some((n) => sameName(w, n))) || null;
 }
 
-/** Имя другого человека в строке, которую человек не писал сам (own), или null. */
-export function nameInRow(row, names) {
-  if (row && row.own === true) return null;
+/**
+ * Текст вписал сам автор: в опоре бота есть его правка (после EDIT_SEP) ровно с этими словами — то же условие, что
+ * у own в rowWordProblems. Флаг own в JSON сам по себе выбором автора не считается (монтажная, cli-render).
+ */
+export function authorWrote(text, story) {
+  const key = wordsOf(text).join(' ');
+  return !!key && typeof story === 'string' && story.split(EDIT_SEP).slice(1).some((b) => wordsOf(b).join(' ') === key);
+}
+
+/** Имя другого человека в строке, которую автор не вписал сам правкой, или null. */
+export function nameInRow(row, names, story) {
+  if (row && row.own === true && authorWrote(row.source, story)) return null;
   return nameIn(`${String((row && row.role) || '')} ${String((row && row.value) || (row && row.text) || '')}`, names);
 }
 
@@ -754,7 +769,7 @@ export function validateEpisode(ep, story) {
       }[pr.kind];
       errors.push({ ...field(`${p}.${pr.field}`, msg), kind: `words:${pr.kind}`, row: i, words: pr.words });
     }
-    const name = nameInRow(r, names);
+    const name = nameInRow(r, names, story);
     if (name) errors.push({ ...field(`${p}.${nameIn(r.role, names) ? 'role' : 'value'}`, `Строка ${i + 1}: «${name}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет строку сам.`), kind: 'words:name', row: i, words: [name] });
     texts.push(role, value);
   });
@@ -779,7 +794,12 @@ export function validateEpisode(ep, story) {
       errors.push({ ...field('post.text', msg), kind: `post:${pr.kind}`, words: pr.words });
     }
   }
-  const postName = postText ? nameInRow(post, names) : null;
+  // название и жанр: имя — только если автор сам вписал их правкой («название: …»)
+  for (const [key, text] of [['title', title], ['genre', genre]]) {
+    const n = !authorWrote(text, story) && nameIn(text, names);
+    if (n) errors.push({ ...field(key, `${key === 'title' ? 'Название' : 'Жанр'}: «${n}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет его сам.`), kind: `${key}:name`, words: [n] });
+  }
+  const postName = postText ? nameInRow(post, names, story) : null;
   if (postName) errors.push({ ...field('post.text', `Сцена после титров: «${postName}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет сцену сам.`), kind: 'post:name', words: [postName] });
   texts.push(postText);
 

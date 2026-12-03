@@ -209,3 +209,22 @@ test('монтажная (Н2, вариант А): own от клиента не 
     assert.equal(calls.length, 1);
   } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
 });
+
+test('разборы QA-круга: служебные слова и однобуквенные куски — не имена; «Ли» не ловит «лифт»; own без правки и имя в названии не проходят', () => {
+  // однобуквенные куски из names модели и служебные слова с заглавной не блокируют строки
+  assert.equal(nameIn('думала в метро', new Set(['мария', 'в'])), null);
+  assert.equal(nameIn('устала, но он спал', otherNames('Было здорово 😊 Но устала. Мы пошли (смеюсь) Он спал.')), null);
+  // двухбуквенное имя — только с падежным окончанием
+  assert.equal(nameIn('ехала в лифт', new Set(['ли'])), null);
+  assert.equal(nameIn('позвонила Лие', new Set(['ли'])), 'лие');
+  // own из JSON без правки автора не освобождает строку (cli-render, монтажная); с правкой — освобождает
+  const story = 'Утром Тамила принесла чай. Вечером я мыла посуду.';
+  const ep = (title) => ({ title, genre: 'кино', mood: 'quiet', music: 'quiet', period: 'day', date: '2026-12-03',
+    rows: [{ role: 'Утром', value: 'Тамила принесла чай', source: 'Утром Тамила принесла чай', own: true }, { role: 'Вечером', value: 'мыла посуду', source: 'Вечером я мыла посуду' }], post: { text: '', source: '' } });
+  assert.ok(validateEpisode(ep('День'), story).errors.some((e) => e.kind === 'words:name'), 'own без правки');
+  const edited = { ...ep('День'), rows: [{ role: 'Тамила', value: 'принесла чай', source: 'Тамила принесла чай', own: true }, ep('День').rows[1]] };
+  assert.ok(!validateEpisode(edited, `${story}\n\u0000\nТамила принесла чай`).errors.some((e) => /name/.test(e.kind)), 'правка автора');
+  // имя в названии: ошибка, если автор не вписал его сам
+  assert.ok(validateEpisode({ ...ep('Тамила и чай'), rows: [ep('').rows[1], ep('').rows[1]] }, story).errors.some((e) => e.kind === 'title:name'));
+  assert.ok(!validateEpisode({ ...ep('Тамила и чай'), rows: [ep('').rows[1], ep('').rows[1]] }, `${story}\n\u0000\nТамила и чай`).errors.some((e) => e.kind === 'title:name'));
+});
