@@ -866,15 +866,16 @@ export function createBot({
   // рассказ, запрещённый за время вопроса, получает экран остановки, а не черновик.
   async function onGenre(chatId, s, code, id) {
     const ask = s.genreAsk;
-    if (!genreOf(code) || !ask || s.stage !== 'genre' || Number(id) !== s.draftId || ask.gen !== s.draftId) {
+    if (!genreOf(code) || !ask || s.stage !== 'genre' || Number(id) !== s.draftId) {
       // повторное или устаревшее нажатие черновик не трогает и без ответа; после остановки — экран помощи
       return s.stage === 'help' ? tg.send(chatId, helpMessage('urgent')) : undefined;
     }
-    if (isBlocked(s, ask.story) || gate.status(s.scope, ask.story).kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' }, ask.cycle); // вопрос снимет applyStop, предел вернётся
+    const st = gate.status(s.scope, ask.story);
+    if (isBlocked(s, ask.story) || st.kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' }, ask.cycle); // вопрос снимет applyStop, предел вернётся
     s.genreAsk = null;
     s.stage = 'drafting';
-    if (gate.status(s.scope, ask.story).kind) {
-      logError('check', { code: gate.status(s.scope, ask.story).code });
+    if (st.kind) {
+      logError('check', { code: st.code });
       ask.refund();
       s.stage = 'idle';
       return tg.send(chatId, TEXT.checkUnavailable);
