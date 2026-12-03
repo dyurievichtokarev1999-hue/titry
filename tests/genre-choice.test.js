@@ -303,3 +303,52 @@ test('бот: флаг модели при жанровом черновике �
   assert.notEqual(ep.genre, 'Комедия дня');
   assert.equal(b.logs.find((l) => l.event === 'draft').data.genre, undefined);
 });
+
+test('бот: короткий ответ текстом на вопрос — вопрос с кнопками ещё раз, жанр не выбран, рассказ тот же', async () => {
+  const b = setup();
+  await b.say(STORY);
+  await b.say('комедия');
+  assert.equal(b.asks().length, 2);
+  assert.equal(b.drafts.length, 0);
+  await b.press(b.buttons()[0].callback_data);
+  assert.equal(b.drafts.length, 1);
+  assert.equal(b.drafts[0].genre, 'trailer');
+  assert.equal(b.bot.sessions.get(chat.id).story, STORY);
+  assert.equal(b.logs.find((l) => l.event === 'draft').data.prompt, 'genre-v2', 'версия текста — в метрике');
+});
+
+test('бот: дата черновика — день рассказа, а не нажатия', async () => {
+  let t = new Date('2026-12-03T20:58:00Z'); // 23:58 МСК
+  const drafts = [];
+  const tg = { send: async () => {}, action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {} };
+  const bot = createBot({
+    tg, genreChoice: true, now: () => t, safetyCheck: async () => false,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: async (story, o) => { drafts.push(o); return makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }); },
+  });
+  await bot.handleUpdate({ message: { chat, text: STORY } });
+  t = new Date('2026-12-03T21:03:00Z');
+  const id = bot.sessions.get(chat.id).draftId;
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `genre:comedy:${id}`, message: { chat } } });
+  assert.equal(drafts[0].date, bot.sessions.get(chat.id).episode.date);
+  assert.notEqual(drafts[0].date, undefined);
+  const { todayIso } = await import('../engine/episode.js');
+  assert.equal(drafts[0].date, todayIso(new Date('2026-12-03T20:58:00Z')));
+});
+
+test('бот: вопрос не отправился — предел не держится', async () => {
+  const admission = makeAdmission({ perDay: 1 });
+  let fail = true;
+  const sent = [];
+  const tg = {
+    send: async (c, text) => { if (fail && /Как покажем день/.test(text)) throw new Error('telegram'); sent.push(text); },
+    action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+  };
+  const bot = createBot({ tg, admission, genreChoice: true, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} } });
+  await bot.handleUpdate({ message: { chat, text: STORY } }).catch(() => {}); // сбой отправки бот сам пишет в журнал
+  assert.equal(bot.sessions.get(chat.id).genreAsk, null);
+  assert.equal(bot.sessions.get(chat.id).stage, 'idle');
+  fail = false;
+  await bot.handleUpdate({ message: { chat, text: CASES[1].story } });
+  assert.ok(bot.sessions.get(chat.id).genreAsk, 'предел не израсходован: вопрос задан');
+});
