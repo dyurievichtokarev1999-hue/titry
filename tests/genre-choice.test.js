@@ -14,6 +14,7 @@ import path from 'node:path';
 import { createApp } from '../server/app.js';
 import { createBot, passConsent } from './helpers/consent.js';
 import { fakeModelClient } from './helpers/fake-model.js';
+import { TEXT } from '../server/bot.js';
 
 const CODES = ['trailer', 'comedy'];
 const r = (role, value, source) => ({ role, value, source });
@@ -571,4 +572,29 @@ test('жанр + чужое имя: имя не попадает ни в стр�
     assert.ok(ep.rows.some((x) => /подруга/i.test(`${x.role} ${x.value}`)), `${code}: роль вместо имени`);
     assert.ok(!ep.rows.some((x) => x.source === 'Утром я дала Яну чай'), `${code}: строка с именем без роли убрана`);
   }
+});
+
+// Стык в боте (разбор слияния c54d6e4): кнопка жанра → строки ушли из-за имени → заготовка с жанром кнопки и подсказка про имена.
+for (const flag of [false, true]) test(`стык в боте: жанр кнопкой, строки ушли из-за имени — заготовка и подсказка про имена (флаг модели: ${flag})`, async () => {
+  const story = 'Утром моя подруга Тамила позвонила. Днём я разбирала полку с книгами. Вечером мы с Тамилой пили чай.';
+  const sent = []; const logs = [];
+  const tg = { send: async (c, text, extra) => { sent.push({ text, extra }); }, action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {} };
+  const client = { beta: { messages: { create: async () => ({ stop_reason: 'end_turn', model: 'fake', usage: {}, content: [{ type: 'text', text: JSON.stringify({
+    title: 'Тамила', genre: 'Тамила-кино', mood: 'quiet', grammatical_gender: 'unknown', safety_flag: flag, names: ['Тамила'],
+    rows: [r('Подруга', 'позвонила', 'моя подруга Тамила позвонила'), r('Вечером', 'мы с Тамилой пили чай', 'Вечером мы с Тамилой пили чай')], post: NO_POST }) }] }) } } };
+  const bot = createBot({ tg, genreChoice: true, safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async (id, e, d) => { logs.push({ e, d }); }, forget: async () => {} },
+    draft: (text, o) => makeDraft(text, { ...o, provider: 'claude', client }), render: async () => { throw new Error('рендер не нужен'); } });
+  const chat = { id: 5, type: 'private' };
+  await bot.handleUpdate({ message: { chat, text: story } });
+  const ask = sent.find((m) => JSON.stringify(m.extra?.reply_markup || '').includes('genre:'));
+  assert.ok(ask, 'вопрос о жанре');
+  const data = ask.extra.reply_markup.inline_keyboard.flat().find((b) => b.text === GENRES.trailer.label).callback_data;
+  await bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
+  const s = bot.sessions.get(chat.id);
+  assert.equal(s.stage, 'compose');
+  assert.equal(s.skeleton.genre, flag ? MOODS.quiet.genre : GENRES.trailer.label, 'при флаге модели — без жанровой подачи');
+  assert.equal(s.skeleton.title, 'Один день');
+  assert.ok(sent.some((m) => m.text === TEXT.namesHint), 'подсказка про имена');
+  assert.ok(!JSON.stringify(logs).includes('Тамил'), 'имени нет в метриках');
 });
