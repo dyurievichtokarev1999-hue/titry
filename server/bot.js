@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MOODS, TRACKS, LIMITS, creditRows, dateLabel, todayIso, validateEpisode, PERIODS, episodeToText, EDIT_SEP, cleanInput, joinEdits } from '../engine/episode.js';
+import { MOODS, TRACKS, LIMITS, creditRows, dateLabel, todayIso, validateEpisode, PERIODS, episodeToText, EDIT_SEP, cleanInput, joinEdits, otherNames } from '../engine/episode.js';
 import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, draftRuleBased, modelSafetyCheck, hasClaudeCredentials, pairFromSentence, SAFETY_TIMEOUT_MS, STORY_MAX, TOO_LONG_TEXT } from './draft.js';
 import { makeGate, modelModeAtStart, RETRY_DELAY_MS } from './gate.js';
@@ -67,6 +67,8 @@ export const TEXT = {
     '<code>жанр: тихая драма</code>',
     '<code>после: Посуда — до завтра.</code> или <code>после: -</code>',
   ].join('\n'),
+  // Решение 03.12, Н2 «А»: без выбора автора имён других людей в ролике нет. Род человека не угадывается.
+  namesHint: 'Имён других людей в титрах нет: вместо имени — кто это тебе, как в рассказе («подруга», «коллега»). Чтобы оставить имя, впиши строку правкой: <code>+ Имя — что было</code>.',
   noDraft: 'Сначала расскажи о дне: голосом или текстом.',
   fit: 'Хорошо. Ролик можно сохранить или переслать. На сегодня достаточно.',
   miss: 'Понятно. Можно поправить строки, плёнку или музыку и собрать заново. Или просто закончить на сегодня.',
@@ -216,8 +218,8 @@ export function applyEdit(ep, cmd) {
       rows[idx].source = cmd.value;
       rows[idx].own = true;
       return null;
-    case 'title': if (!cmd.value) return 'Название не может быть пустым.'; ep.title = cmd.value.slice(0, LIMITS.title); return null;
-    case 'genre': if (!cmd.value) return 'Жанр не может быть пустым.'; ep.genre = cmd.value.slice(0, LIMITS.genre); return null;
+    case 'title': if (!cmd.value) return 'Название не может быть пустым.'; ep.title = cmd.value; return null; // без обрезки, как у строк: длину покажет проверка, а имя из правки сверяется с ней целиком
+    case 'genre': if (!cmd.value) return 'Жанр не может быть пустым.'; ep.genre = cmd.value; return null;
     case 'lead': ep.lead = (cmd.value || 'ты').slice(0, 24); return null;
     case 'post':
       ep.post = cmd.value === '-' || !cmd.value ? { text: '', source: '' } : { text: cmd.value, source: cmd.value, own: true };
@@ -251,13 +253,14 @@ export function personMessage(e) {
     case 'words:cut': return `Строка ${n}: в рассказе перед этими словами стоит «не» или похожее слово, без него смысл другой. ${redo}`;
     case 'words:ambiguous': return `Строка ${n}: слово «${e.words[0]}» в рассказе встречается и с «не», и без него. ${redo}`;
     case 'words:empty': return `Строка ${n}: в ней не хватает слов. ${redo}`;
+    case 'words:name': return `Строка ${n}: «${e.words[0]}» похоже на имя. Имя другого человека попадает в ролик, только если ты впишешь строку сам или сама. ${redo}`;
     case 'words:missing': return `Строка ${n}: слово «${e.words[0]}» не из твоего рассказа. ${redo}`;
     default: return `Строка ${n}: эти слова не складываются из твоего рассказа. ${redo}`;
   }
 }
 
 /** Черновик в виде сообщения Telegram (HTML). */
-export function draftMessage(ep, validation) {
+export function draftMessage(ep, validation, names = false) {
   const lines = [];
   lines.push(`<b>${esc(PERIODS[ep.period]).toUpperCase()} · ${esc(dateLabel(ep.date, ep.period)).toUpperCase()}</b>`);
   lines.push(`«${esc(ep.title)}»`);
@@ -272,6 +275,7 @@ export function draftMessage(ep, validation) {
   lines.push('', `Плёнка: ${MOODS[ep.mood].film} · музыка: ${TRACKS[ep.music].file ? TRACKS[ep.music].title : 'тишина'}`);
   const problems = validation ? validation.errors : [];
   if (problems.length) lines.push('', ...[...new Set(problems.map(personMessage))].map((m) => `⚠ ${esc(m)}`));
+  if (names) lines.push('', TEXT.namesHint);
   lines.push('', `Похоже на твой ${ep.period === 'year' ? 'год' : 'день'}? Любую строку можно поправить.`);
   return lines.join('\n');
 }
@@ -582,7 +586,7 @@ export function createBot({
 
   async function showDraft(chatId, s) {
     s.validation = validateSafeEpisode(s.episode, s.story);
-    await tg.send(chatId, draftMessage(s.episode, s.validation), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, s.draftId) });
+    await tg.send(chatId, draftMessage(s.episode, s.validation, s.hasNames || otherNames(s.story).size > 0), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, s.draftId) });
   }
 
   // Остановка по безопасности: прежний черновик уничтожается, рассказ запоминается как запрещённый.
@@ -816,6 +820,7 @@ export function createBot({
     // Новый рассказ сразу отменяет прежний черновик: его кнопки больше ничего не запускают.
     s.episode = null;
     s.skeleton = null;
+    s.hasNames = false;
     s.verdict = null;
     s.draftId = (s.draftId || 0) + 1;
     const gen = s.draftId; // поколение: результат ожидания применяется, только если оно всё ещё текущее
@@ -878,7 +883,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
-    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle);
+    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, Boolean(r.hasNames));
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
       if (s.draftId === gen) return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel }, cycle);
@@ -905,6 +910,7 @@ export function createBot({
     else if (r.modelConcern) await tg.send(chatId, modelConcernMessage());
     if (!current()) return;
     s.episode = r.episode;
+    s.hasNames = Boolean(r.hasNames);
     s.verdict = 'ok';
     s.edits = 0;
     s.stage = 'draft';
@@ -925,7 +931,7 @@ export function createBot({
   // Решение владельца 11.11 12:05, п. 4: обычная нехватка у заготовки (insufficient_material) идёт тем же путём
   // и с той же репликой; в метрику — только код причины из закрытого списка.
   // cycle — цикл согласия, в котором пришёл рассказ (из handleStory).
-  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId)) {
+  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId), hasNames = false) {
     // Тот же рассказ сейчас в работе и ещё не остановлен: поздняя остановка (как в ветке !r.episode, at: 'late').
     // Без этого два подряд одинаковых рассказа, у первого из которых проверка вернула true, оставляли человека
     // без карточки помощи: первый ответ устарел, у второго current() уже false из-за safety — оба молча выходили.
@@ -949,8 +955,11 @@ export function createBot({
     // Черновика нет, но человек может написать строки сам (вариант 1): правки ложатся на пустую заготовку эпизода
     // (название, жанр, плёнка — из draftRuleBased, строк нет). Кнопок нет, пока нет черновика.
     s.stage = 'compose';
+    s.hasNames = hasNames;
     s.skeleton = draftRuleBased(story, { date: todayIso(now()), period: s.period }).episode;
     for (const text of insufficientMessages(concern)) await tg.send(chatId, text);
+    // строки модели могли уйти из-за имён: сказать, как вписать имя самому (решение 03.12, Н2 «А»)
+    if (s.hasNames && current()) await tg.send(chatId, TEXT.namesHint, { parse_mode: 'HTML' });
   }
 
   async function doRender(chatId, s) {

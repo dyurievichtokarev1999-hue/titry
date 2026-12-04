@@ -572,6 +572,78 @@ export function rowWordProblems(row, story) {
   return problems;
 }
 
+/**
+ * Имена других людей из рассказа (решение 03.12, Н2 «А»): слова с заглавной буквы не в начале фразы, не после
+ * тире реплики и не в начале чужой реплики. Правки человека не читаются: имя из правки он выбрал сам.
+ * shortcut: имя только в начале фраз или в рассказе строчными здесь не видно — в черновике его добавляет поле names
+ * модели; название места («в Москве») не отличить от имени — нужен словарь, если ложных срабатываний будет много.
+ */
+export function otherNames(story) {
+  const told = String(story || '').split(EDIT_SEP)[0];
+  const out = new Set();
+  for (const m of told.matchAll(/(?<![\p{L}\d])[A-ZА-ЯЁ][a-zа-яё]+(?:-[A-ZА-ЯЁa-zа-яё]+)?/gu)) {
+    const head = told.slice(0, m.index);
+    const before = head.replace(/[\s«"„“(]+$/, '');
+    if (!before || /[.!?…:\n]$/.test(before) || /(^|\n)\s*[—–-]$/.test(before) || /[«"„“]\s*$/.test(head)) continue;
+    for (const w of wordsOf(m[0])) if (isNameWord(w)) out.add(w);
+  }
+  return out;
+}
+
+/** Служебные слова не бывают именем, даже с заглавной («Но устала», «Он спал»). */
+const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну', 'вот', 'ой', 'ах', 'ох', 'на', 'по', 'за', 'до', 'от', 'из', 'со', 'ко', 'об', 'во', 'то',
+  'бы', 'та', 'те', 'ту', 'уж', 'ей', 'им', 'ад', 'ок', 'уф', 'ай', 'эх', 'ох', 'ух', 'же',
+  'ум', 'юг', 'яд', 'ас', 'ус', 'ор', 'ил', 'ос', 'ёж', 'еж', 'як', 'эй']);
+/** Может ли слово быть именем: не короче двух букв и не служебное. */
+export const isNameWord = (w) => w.length >= 2 && !NOT_NAME.has(w);
+/** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
+const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
+/** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
+const formOf = (w, n) => {
+  if (w === n) return true; // точное совпадение — и для двухбуквенных имён («Ян»)
+  if (n.length === 2) return w.startsWith(n) && SHORT_NAME_END.test(w.slice(2));
+  if (w.length < 3 || Math.abs(w.length - n.length) > 2) return false;
+  const need = Math.max(2, Math.min(w.length, n.length) - 1);
+  return w.slice(0, need) === n.slice(0, need);
+};
+// В обе стороны: в рассказе «Яну», в строке «Ян» (QA PR 51). Здесь обратное сравнение для двухбуквенного слова —
+// только с заглавной (cap), чтобы «ли» не ловилось при именительном «Лия»; строчные основы косвенных падежей
+// ловит stemOf ниже.
+const sameName = (w, n, cap) => formOf(w, n) || ((w.length > 2 || cap) && formOf(n, w));
+// Основа двухбуквенного имени при любом регистре (QA PR 51): в рассказе косвенный падеж («Яна», «Яну», «Яном», «Яне»,
+// «Яны», «Яной») — значит, «ян» тоже имя, в названии, строке и сцене. Сомнение — в безопасную сторону (решение 03.12):
+// при «Лие»/«Лией» в рассказе ловится и частица «ли» — перестраховка, а не утечка. Именительный на «я» («Лия», «Тая»)
+// основу не даёт. Частые слова («ум», «ад», «яд») отсекает NOT_NAME.
+const stemOf = (w, n) => w.length === 2 && n.length > 2 && n.startsWith(w) && /^(?:а|у|ом|ем|е|ы|ой|ей|ю|и)$/.test(n.slice(2));
+
+/** Слово-имя в тексте (любой падеж) или null. Однобуквенные куски («Мария В.») и служебные слова — не имена. */
+export function nameIn(text, names) {
+  const known = [...names].filter(isNameWord);
+  if (!known.length) return null;
+  for (const tok of String(text || '').split(/\s+/)) {
+    const cap = /^[^\p{L}]*\p{Lu}/u.test(tok);
+    // слово через дефис проверяется и по частям: «Яну-чай»
+    const w = wordsOf(tok).flatMap((x) => (/[-‑]/.test(x) ? [x, ...x.split(/[-‑]/)] : [x])).find((x) => !NOT_NAME.has(x) && known.some((n) => sameName(x, n, cap) || stemOf(x, n)));
+    if (w) return w;
+  }
+  return null;
+}
+
+/**
+ * Текст вписал сам автор: в опоре бота есть его правка (после EDIT_SEP) ровно с этими словами — то же условие, что
+ * у own в rowWordProblems. Флаг own в JSON сам по себе выбором автора не считается (монтажная, cli-render).
+ */
+export function authorWrote(text, story) {
+  const key = wordsOf(text).join(' ');
+  return !!key && typeof story === 'string' && story.split(EDIT_SEP).slice(1).some((b) => wordsOf(b).join(' ') === key);
+}
+
+/** Имя другого человека в строке, которую автор не вписал сам правкой, или null. */
+export function nameInRow(row, names, story) {
+  if (row && row.own === true && authorWrote(row.source, story)) return null;
+  return nameIn(`${String((row && row.role) || '')} ${String((row && row.value) || (row && row.text) || '')}`, names);
+}
+
 /** Строка годится для титров по словам: роль и значение — из её цитаты, признаки не оторваны. */
 export function rowWordsGrounded(row, story) {
   return wordsOf(row && row.source).length > 0 && String(row.role || '').trim() !== '' && String(row.value || '').trim() !== ''
@@ -686,6 +758,8 @@ export function validateEpisode(ep, story) {
   if (filled.length > LIMITS.rowsMax) errors.push(field('rows', `Не больше ${LIMITS.rowsMax} строк: длинные титры не дочитывают.`));
 
   const texts = [title, genre];
+  // имя другого человека — только в строке, которую человек вписал сам (решение 03.12, Н2 «А»)
+  const names = hasStory ? otherNames(story) : new Set();
   rows.forEach((r, i) => {
     const p = `rows.${i}`;
     const role = String(r.role || '').trim();
@@ -714,6 +788,8 @@ export function validateEpisode(ep, story) {
       }[pr.kind];
       errors.push({ ...field(`${p}.${pr.field}`, msg), kind: `words:${pr.kind}`, row: i, words: pr.words });
     }
+    const name = nameInRow(r, names, story);
+    if (name) errors.push({ ...field(`${p}.${nameIn(r.role, names) ? 'role' : 'value'}`, `Строка ${i + 1}: «${name}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет строку сам.`), kind: 'words:name', row: i, words: [name] });
     texts.push(role, value);
   });
 
@@ -737,6 +813,13 @@ export function validateEpisode(ep, story) {
       errors.push({ ...field('post.text', msg), kind: `post:${pr.kind}`, words: pr.words });
     }
   }
+  // название и жанр: имя — только если автор сам вписал их правкой («название: …»)
+  for (const [key, text] of [['title', title], ['genre', genre]]) {
+    const n = !authorWrote(text, story) && nameIn(text, names);
+    if (n) errors.push({ ...field(key, `${key === 'title' ? 'Название' : 'Жанр'}: «${n}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет его сам.`), kind: `${key}:name`, words: [n] });
+  }
+  const postName = postText ? nameInRow(post, names, story) : null;
+  if (postName) errors.push({ ...field('post.text', `Сцена после титров: «${postName}» похоже на имя. Имя другого человека попадает в ролик, только если автор впишет сцену сам.`), kind: 'post:name', words: [postName] });
   texts.push(postText);
 
   const all = texts.join(' \n ');

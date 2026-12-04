@@ -96,6 +96,17 @@ export function strictDate(v) {
 
 const bool = (v) => v === true;
 
+/**
+ * Эпизод из монтажной без флага own (решение Claude 03.12, Н2 вариант А): флаг в JSON клиента не доказывает выбор
+ * автора, поэтому имя другого человека в монтажной не проходит. Выбор автора — только правка в боте.
+ */
+const studioEpisode = (input) => {
+  const ep = sanitizeEpisode(input);
+  ep.rows = ep.rows.map(({ own, ...r }) => r);
+  if (ep.post) { const { own, ...post } = ep.post; ep.post = post; }
+  return ep;
+};
+
 /** Запись журнала: только разрешённые поля, без текстов. */
 export function logRecord(body) {
   const ep = sanitizeEpisode(body.episode);
@@ -233,7 +244,7 @@ export function createApp({
 
     'POST /api/validate': async (req) => {
       const body = await readJson(req);
-      const ep = sanitizeEpisode(body.episode);
+      const ep = studioEpisode(body.episode);
       // длина рассказа ограничивается до проверки (тот же предел, что у черновика)
       if (cleanInput(body.story || '').length > STORY_MAX) return { status: 413, body: { error: TOO_LONG } };
       return { episode: ep, validation: validateSafeEpisode(ep, cleanInput(body.story || '')), text: episodeToText(ep) };
@@ -241,7 +252,7 @@ export function createApp({
 
     'POST /api/render': async (req) => {
       const body = await readJson(req);
-      const ep = sanitizeEpisode(body.episode);
+      const ep = studioEpisode(body.episode);
       const story = cleanInput(body.story || '');
       const risk = assessEpisodeRisk(story, ep);
       if (risk.level === 'urgent') { gate.markSafety(SCOPE, story); return safetyStop(risk); }
