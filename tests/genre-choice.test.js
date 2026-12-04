@@ -554,3 +554,21 @@ for (const how of ['/delete', 'истечение сессии']) {
     assert.equal(b.drafts[0].genre, 'comedy');
   });
 }
+
+// Стык Н1 и Н2 (слияние PR 51 и 52): жанровый черновик с чужим именем — имени нет ни в строках, ни в названии, ни в жанре.
+test('жанр + чужое имя: имя не попадает ни в строки, ни в название; жанр — из кнопки; роль из «моя подруга» сохраняется', async () => {
+  const story = 'Утром я дала Яну чай. Днём моя подруга Тамила позвонила. Вечером я читала.';
+  for (const code of CODES) {
+    const client = { beta: { messages: { create: async () => ({ stop_reason: 'end_turn', model: 'fake', usage: {}, content: [{ type: 'text', text: JSON.stringify({
+      title: 'Ян и Тамила', genre: 'Ян-кино', mood: 'quiet', grammatical_gender: 'f', safety_flag: false, names: ['Яну', 'Тамила'],
+      rows: [r('Утром', 'дала Яну чай', 'Утром я дала Яну чай'), r('Тамила', 'позвонила', 'Днём моя подруга Тамила позвонила'), r('Вечером', 'читала', 'Вечером я читала')],
+      post: NO_POST }) }] }) } } };
+    const d = await makeDraft(story, { provider: 'claude', client, genre: code });
+    const ep = d.episode;
+    const shown = [ep.title, ep.genre, ...ep.rows.flatMap((x) => [x.role, x.value]), ep.post && ep.post.text].join(' ').toLowerCase();
+    assert.doesNotMatch(shown, /(^|[^а-яё])(ян|яну|тамил)/, `${code}: имени нет на экране`);
+    assert.equal(ep.genre, GENRES[code].label, `${code}: жанр из кнопки`);
+    assert.ok(ep.rows.some((x) => /подруга/i.test(`${x.role} ${x.value}`)), `${code}: роль вместо имени`);
+    assert.ok(!ep.rows.some((x) => x.source === 'Утром я дала Яну чай'), `${code}: строка с именем без роли убрана`);
+  }
+});
