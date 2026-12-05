@@ -345,7 +345,7 @@ function stillOffset(L, h, t, T) {
 
 /**
  * Нарисовать кадр.
- * opts: { duration, still (без движения), watermark (строка или false: подпись в углу и призыв в последней сцене), frame (номер для зерна),
+ * opts: { duration, still (без движения), watermark (строка или false: подпись в углу и призыв в последней сцене), cta (false — без призыва), frame (номер для зерна),
  *         timing: 'v1'|'v2', typo: 'v1'|'v2', ease: 'smooth'|'linear' }
  */
 export function drawFrame(ctx, w, h, ep, t, opts = {}) {
@@ -383,7 +383,8 @@ export function drawFrame(ctx, w, h, ep, t, opts = {}) {
     drawPost(ctx, w, h, L, accent, postA);
   }
   // Призыв — только в последней сцене (после титров), вместе с ней появляется и уходит.
-  if (opts.watermark) {
+  // cta: false — без призыва (тяжёлый рассказ), метка в углу остаётся.
+  if (opts.watermark && opts.cta !== false) {
     const ctaA = opts.still ? (t >= T.postStart ? 1 : 0)
       : clamp((t - T.postStart) / T.postFadeIn) * (1 - clamp((t - (T.duration - T.fadeOut)) / T.fadeOut));
     drawCta(ctx, w, h, L.s, accent, String(opts.watermark), ep.period, ctaA);

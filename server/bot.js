@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { MOODS, TRACKS, LIMITS, creditRows, dateLabel, todayIso, validateEpisode, PERIODS, episodeToText, EDIT_SEP, cleanInput, joinEdits, otherNames } from '../engine/episode.js';
 import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, draftRuleBased, modelSafetyCheck, hasClaudeCredentials, pairFromSentence, SAFETY_TIMEOUT_MS, STORY_MAX, TOO_LONG_TEXT } from './draft.js';
+import { GENRES, GENRE_PROMPT_VERSION, genreOf } from './genre-prompts.js';
 import { makeGate, modelModeAtStart, RETRY_DELAY_MS } from './gate.js';
 import { startsWithContinuation, modelConcernMessage, helpMessage, tryLaterMessage, TRY_LATER_TEXT, NOT_HEARD_TEXT, prepareHelp, assessRisk, assessEpisodeRisk, validateSafeEpisode, threatErrors, threatPronounFilter, INSUFFICIENT_TEXT, INSUFFICIENT_INVITE_TEXT, INSUFFICIENT_AFTER_EXCLUSION, INSUFFICIENT_MATERIAL, EDIT_NOT_IN_TITLES_TEXT, editNotInTitlesText, TELEGRAM_TEXT_LIMIT } from './safety.js';
 import { renderEpisode, checkRenderer, ROOT, RENDER_TIMEOUT_MS, KILL_GRACE_MS, renderTimeoutFromEnv, withRenderTimeout, removeQuiet } from './render.js';
@@ -44,6 +45,10 @@ export const TELEGRAM_CALL_MS = 10 * 1000;
 export const TEXT = {
   year: 'Расскажи про свой 2026 год за минуту: что случилось, кто был рядом, что осталось с тобой. Можно голосом.',
   working: 'Монтирую…',
+  // Н1: вопрос о подаче. Тексты редакторского пакета v1 (03.12), приняты Claude 03.12.
+  genreAsk: 'Как покажем день?\nСобытия останутся твоими. Изменится подача.',
+  // Тревожное сообщение во время сборки: ролик с призывом не уходит (решение координатора 03.12); без давления.
+  heavyHeld: 'Ролик пока не отправляю. Когда захочешь, нажми «▶ Смотреть титры» ещё раз.',
   rendering: 'Собираю ролик. Обычно это меньше минуты.',
   queue: (n) => `Собираю ролик. Перед тобой в очереди: ${n}.`,
   // ИР-04: очередь заполнена, черновик сохранён. Текст редактора повествования (10.11), дословно.
@@ -279,6 +284,13 @@ export function draftMessage(ep, validation, names = false) {
   lines.push('', `Похоже на твой ${ep.period === 'year' ? 'год' : 'день'}? Любую строку можно поправить.`);
   return lines.join('\n');
 }
+
+/**
+ * Кнопки жанра (Н1): код жанра и токен вопроса; жанр берётся только отсюда. Токен у каждого вопроса свой (QA PR 52):
+ * номер рассказа после /delete или истечения сессии начинается заново, и старая кнопка выбрала бы жанр чужому рассказу.
+ * callback_data — «genre:trailer:» + 8 знаков, в пределах 64 байт.
+ */
+export const genreKeyboard = (token) => ({ inline_keyboard: Object.entries(GENRES).map(([code, g]) => [{ text: g.label, callback_data: `genre:${code}:${token}` }]) });
 
 export function draftKeyboard(ep, draftId = 0) {
   const nextMood = MOODS[MOOD_ORDER[(MOOD_ORDER.indexOf(ep.mood) + 1) % MOOD_ORDER.length]];
@@ -519,6 +531,7 @@ export function createBot({
   botName = null, // имя бота (getMe): «/команда@другой_бот» — не наша команда; без имени «@…» отрезается у любой
   watermark = botMark(''), // метка в кадрах и призыв в конце (TITRY_BOT_HANDLE; main передаёт из окружения)
   consentOrder = consentSteps(), // шаги подтверждений: 6Г, 6А, 6Б, 6В — решения А8 и А2; без 'intro' — 6А первым (тесты)
+  genreChoice = false, // Н1: вопрос «Как покажем день?» перед черновиком; main включает, прежние тесты идут без него
 } = {}) {
   const say = voice ? TEXT : { ...TEXT, ...TEXT_ONLY }; // реплики участнику с учётом флага голоса
   const sessions = new Map();
@@ -581,7 +594,7 @@ export function createBot({
 
   function sweep() {
     const limit = Date.now() - SESSION_TTL_MS;
-    for (const [id, s] of sessions) if (s.touched < limit) sessions.delete(id);
+    for (const [id, s] of sessions) if (s.touched < limit) { dropGenreAsk(s); sessions.delete(id); }
   }
 
   async function showDraft(chatId, s) {
@@ -592,6 +605,7 @@ export function createBot({
   // Остановка по безопасности: прежний черновик уничтожается, рассказ запоминается как запрещённый.
   // Состояние остановки применяется синхронно, до любых отправок: сбой отправки не отменяет остановку.
   function applyStop(s) {
+    dropGenreAsk(s); // неотвеченный вопрос о жанре: черновика не было
     s.episode = null;
     s.skeleton = null;
     s.verdict = 'blocked';
@@ -613,6 +627,8 @@ export function createBot({
 
   // Сессия ещё та же: не удалена через /delete и не заменена новой после истечения срока.
   const alive = (chatId, s) => sessions.get(chatId) === s;
+  // Доставка n с призывом удержана тревогой из окна (heavy — ролик уже без призыва, его ничто не держит).
+  const heldHeavy = (s, n, heavy = false) => !heavy && n > 0 && (s.heavyFrom || 0) >= n;
 
   // ── Подтверждения до приёма рассказа (комплект для юриста v2, пакет согласия v8, 2.1) ──
   // Состояние подтверждений — в памяти сессии (s.consent); отметки о согласии и отзыве — ещё и в отдельном хранилище
@@ -646,6 +662,7 @@ export function createBot({
   // forgotGen — поколение сброшенного черновика: его опасный ответ модели всё равно показывает экран остановки.
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   const forgetStory = (s) => {
+    dropGenreAsk(s);
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
@@ -807,6 +824,7 @@ export function createBot({
     // Предел на участника (Б6 п. 2) — до сброса сессии и до дорогой работы: отклонённый рассказ не трогает черновик.
     // Явная опасность модели не требует (остановка локально) и предел не расходует. Рассказ уровня «тяжело» получает
     // контакты помощи и при исчерпании предела. ticket возвращается, если черновика не было.
+    dropGenreAsk(s); // неотвеченный вопрос о жанре прежнего рассказа: черновика не было, предел не расходуется
     const urgentLocal = cont === 'urgent' || assessRisk(story).level === 'urgent';
     // Повтор рассказа, уже остановленного моделью, — экран остановки ниже, предел не расходуется.
     const stopped = urgentLocal || isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
@@ -842,6 +860,47 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.checkUnavailable);
     }
+    // Н1: вопрос о жанре — только рассказу, который локальная проверка пропустила без замечаний: остановки выше уже
+    // отработали, urgent без прежнего рассказа и concern (свой, продолжения или флаг модели) вопроса не получают —
+    // черновик без жанровой подачи, как раньше. Титры года — тоже без вопроса: жанры написаны для дня.
+    // Модельная проверка перед рендером остаётся прежней.
+    if (genreChoice && s.period === 'day' && cont === 'none' && assessRisk(story).level === 'none' && !gate.hasConcern(s.scope, story)) {
+      s.stage = 'genre';
+      const token = crypto.randomBytes(6).toString('base64url');
+      s.genreAsk = { gen, token, story, source, cycle, refund, date: todayIso(now()) }; // дата дня рассказа, а не нажатия
+      // вопрос не дошёл — предел не держится
+      try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; } throw e; }
+    }
+    return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal });
+  }
+
+  function dropGenreAsk(s) {
+    if (s.genreAsk) { s.genreAsk.refund(); s.genreAsk = null; }
+  }
+
+  // Нажата кнопка жанра. Работает только для своего вопроса (токен из callback_data совпадает с ask.token, а вопрос —
+  // текущего рассказа: ask.gen === s.draftId), при действующем согласии того же цикла;
+  // рассказ, запрещённый за время вопроса, получает экран остановки, а не черновик.
+  async function onGenre(chatId, s, code, token) {
+    const ask = s.genreAsk;
+    if (!genreOf(code) || !ask || s.stage !== 'genre' || ask.gen !== s.draftId || typeof token !== 'string' || token !== ask.token) {
+      // повторное или устаревшее нажатие черновик не трогает и без ответа; после остановки — экран помощи
+      return s.stage === 'help' ? tg.send(chatId, helpMessage('urgent')) : undefined;
+    }
+    const st = gate.status(s.scope, ask.story);
+    if (isBlocked(s, ask.story) || st.kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' }, ask.cycle); // вопрос снимет applyStop, предел вернётся
+    s.genreAsk = null;
+    s.stage = 'drafting';
+    if (st.kind) {
+      logError('check', { code: st.code });
+      ask.refund();
+      s.stage = 'idle';
+      return tg.send(chatId, TEXT.checkUnavailable);
+    }
+    return buildDraft(chatId, s, { ...ask, urgentLocal: false, genre: code });
+  }
+
+  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, genre, date = todayIso(now()) }) {
     const current = () => sameConsent(chatId, s, cycle) && s.draftId === gen && !isBlocked(s, story) && gate.status(s.scope, story).kind !== 'safety';
     await tg.action(chatId, 'typing');
     await tg.send(chatId, TEXT.working);
@@ -850,7 +909,8 @@ export function createBot({
     if (!sameConsent(chatId, s, cycle) || s.draftId !== gen) return refund();
     let r;
     try {
-      const make = () => draft(story, { date: todayIso(now()), period: s.period, tone: 'quiet' });
+      // тон quiet и с жанром: «бережно, без эпитетов» не спорит с подачей и держит факты
+      const make = () => draft(story, { date, period: s.period, tone: 'quiet', ...(genre ? { genre } : {}) });
       // Черновик — в пределах общего числа мест; нет места за время ожидания — «не получилось собрать черновик».
       r = await track(chatId, admission && !urgentLocal ? admission.run(make) : make());
     } catch (e) {
@@ -883,7 +943,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
-    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, Boolean(r.hasNames));
+    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, r.modelConcern ? undefined : genre, date, Boolean(r.hasNames));
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
       if (s.draftId === gen) return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel }, cycle);
@@ -909,12 +969,15 @@ export function createBot({
     // Решение 16.11 (в): флаг модели — мягкий блок с контактами рядом с черновиком, без остановки ролика.
     else if (r.modelConcern) await tg.send(chatId, modelConcernMessage());
     if (!current()) return;
+    // флаг модели (concern) появился уже при жанровом черновике: подпись жанра — прежняя, по плёнке, без жанровой подачи
+    if (genre && r.modelConcern) { r.episode.genre = MOODS[r.episode.mood].genre; genre = undefined; }
     s.episode = r.episode;
     s.hasNames = Boolean(r.hasNames);
     s.verdict = 'ok';
     s.edits = 0;
     s.stage = 'draft';
-    await logMetric(chatId, 'draft', { provider: r.provider, rows: r.episode.rows.length, dropped: (r.dropped || []).length }, cycle);
+    // жанр в метриках — только код кнопки (Н1), без текста
+    await logMetric(chatId, 'draft', { provider: r.provider, rows: r.episode.rows.length, dropped: (r.dropped || []).length, ...(genre ? { genre, prompt: GENRE_PROMPT_VERSION } : {}) }, cycle);
     if (!current()) return;
     await showDraft(chatId, s);
   }
@@ -931,7 +994,7 @@ export function createBot({
   // Решение владельца 11.11 12:05, п. 4: обычная нехватка у заготовки (insufficient_material) идёт тем же путём
   // и с той же репликой; в метрику — только код причины из закрытого списка.
   // cycle — цикл согласия, в котором пришёл рассказ (из handleStory).
-  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId), hasNames = false) {
+  async function replyInsufficient(chatId, s, story, gen, current, concern, code = INSUFFICIENT_AFTER_EXCLUSION, cycle = cycleOf(chatId), genre, date = todayIso(now()), hasNames = false) {
     // Тот же рассказ сейчас в работе и ещё не остановлен: поздняя остановка (как в ветке !r.episode, at: 'late').
     // Без этого два подряд одинаковых рассказа, у первого из которых проверка вернула true, оставляли человека
     // без карточки помощи: первый ответ устарел, у второго current() уже false из-за safety — оба молча выходили.
@@ -956,7 +1019,7 @@ export function createBot({
     // (название, жанр, плёнка — из draftRuleBased, строк нет). Кнопок нет, пока нет черновика.
     s.stage = 'compose';
     s.hasNames = hasNames;
-    s.skeleton = draftRuleBased(story, { date: todayIso(now()), period: s.period }).episode;
+    s.skeleton = draftRuleBased(story, { date, period: s.period, genre }).episode;
     for (const text of insufficientMessages(concern)) await tg.send(chatId, text);
     // строки модели могли уйти из-за имён: сказать, как вписать имя самому (решение 03.12, Н2 «А»)
     if (s.hasNames && current()) await tg.send(chatId, TEXT.namesHint, { parse_mode: 'HTML' });
@@ -981,6 +1044,13 @@ export function createBot({
     if (waiting >= 1 + MAX_RENDER_WAITING) return tg.send(chatId, TEXT.busy); // состояние сессии не меняется
     const ep = structuredClone(s.episode);
     const story = seenStory(s);
+    // Тяжёлый рассказ (флаг модели или локальный concern, в том числе внесённый правкой) — обычные титры: без крупного
+    // призыва переслать и без жанровой подписи (решение координатора 03.12); метка в углу остаётся. До проверки модели:
+    // проверяется ровно то, что попадёт в ролик.
+    let heavy = risk.level !== 'none' || gate.hasConcern(s.scope, original);
+    // жанровая подпись → подпись плёнки, и в карточке черновика
+    const resetGenre = (e) => { if (Object.values(GENRES).some((x) => x.label === e.genre)) e.genre = s.episode.genre = MOODS[e.mood].genre; };
+    if (heavy) resetGenre(ep);
     // Модельная проверка перед рендером — одна, на всём, что попадёт в ролик (условие 1): рассказ со всеми правками
     // (расшифровки, подписи, «/текст» уже в нём) и итоговые строки титров. Рендер стартует только после её результата.
     s.stage = 'rendering';
@@ -988,6 +1058,7 @@ export function createBot({
     // Номер доставки: отмена (s.veto) действует на все доставки с номером не больше своего, начатые до неё;
     // новое «Смотреть титры» после отмены — новая доставка, отмена на неё не переносится.
     const myDelivery = s.deliveries = (s.deliveries || 0) + 1;
+    s.renderHeavy = heavy; // для ответов окна: ролик этой доставки уже без призыва
     const cancelled = () => (s.veto || 0) >= myDelivery;
     s.delivering = (s.delivering || 0) + 1;
     try {
@@ -1010,7 +1081,7 @@ export function createBot({
       s.stage = 'draft';
       // Контакты помощи — только при тревоге (локальный concern, флаг модели в черновике, отказ модели проверять);
       // спокойному рассказу — мягкое «не получилось» без контактов, как при технических сбоях.
-      const worry = g.refusal || gate.hasConcern(s.scope, original) || assessEpisodeRisk(joinEdits(story), ep).level !== 'none';
+      const worry = g.refusal || heavy;
       return tg.send(chatId, worry ? TEXT.tryLater() : TRY_LATER_TEXT);
     } else if (!g.ok) {
       // Хранилище запретов недоступно: выдачи нет.
@@ -1044,7 +1115,9 @@ export function createBot({
         if (!current()) return STALE;
         // Предел активного рендера: отсчёт от старта в слоте; слот свободен только после выхода процесса или SIGKILL.
         slotStart = Date.now();
-        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
+        // Тревога, пришедшая до старта рендера (проверка, очередь), учитывается сразу: ролик собирается без призыва.
+        if (!heavy && heldHeavy(s, myDelivery)) { heavy = true; s.renderHeavy = true; resetGenre(ep); }
+        return withRenderTimeout((signal) => render(ep, { story, outPath: out, preset: process.env.BOT_PRESET || 'standard', watermark, cta: !heavy, signal }), renderTimeoutMs, { files: [out], graceMs: renderGraceMs });
       });
       queue = job.catch(() => {});
       const renderFrom = Date.now();
@@ -1076,6 +1149,16 @@ export function createBot({
         }
         // Сообщение окна, по которому модель не ответила, отменило ролик (Б2, вариант А): ответ уже отправлен.
         if (cancelled()) { if (current()) s.stage = 'draft'; return false; }
+        // Тревожное сообщение за время сборки, а ролик собран с призывом: не отправляем (черновик и ▶ остаются).
+        if (!heavy && heldHeavy(s, myDelivery)) {
+          if (current()) {
+            s.stage = 'draft'; resetGenre(ep);
+            // Сначала блок помощи (duringRender), потом реплика; ждём не дольше одного запроса Telegram.
+            await Promise.race([s.helpFirst, new Promise((res) => { setTimeout(res, TELEGRAM_CALL_MS).unref(); })]);
+            await sendSafe(chatId, TEXT.heavyHeld);
+          }
+          return false;
+        }
         return current();
       };
       if (!(await clearToSend())) return;
@@ -1133,7 +1216,9 @@ export function createBot({
   //  - текст (не эмодзи, не команда, не короткое «ок/спасибо») → отправка ролика ждёт одной модельной проверки
   //    этого сообщения до применения её результата: опасно → отмена и экран остановки; «неизвестно» и после повтора
   //    (или истёк предел ожидания) → ролика нет: «не получилось», при локальном concern — и контакты (Б2, вариант А);
-  //  - concern без опасности по модели → блок помощи, ролик уходит (он сделан из проверенного рассказа).
+  //  - concern без опасности по модели → блок помощи; рассказ становится тяжёлым (решение координатора 03.12): ролик,
+  //    собранный с призывом переслать, не уходит, следующий ▶ собирает без призыва; собранный без призыва — уходит.
+  //    Локальный concern без ответа модели тоже отмечает рассказ тяжёлым (ролика при «неизвестно» нет и так).
   // Удержание: Map промис → локальный уровень сообщения (по нему решается истечение предела ожидания).
   // Бюджет ожидания привязан к зарегистрированной проверке (КРИТИКА PR 16, п. 3): один вызов + один повтор
   // (checkBudgetMs от регистрации). Жёсткий общий предел — holdWaitMs от начала окна, время очереди и рендера не считается
@@ -1186,7 +1271,15 @@ export function createBot({
           else r = { kind: 'unknown', code: g.code, help: level === 'concern' || !!g.refusal };
         } catch { r = { kind: 'unknown', code: 'error', help: level === 'concern' }; }
       }
+      // Тревога в окне доставки (локальный concern или отказ модели): рассказ тяжёлый — следующий ▶ без призыва.
+      if (r.kind !== 'urgent' && (level === 'concern' || r.help) && alive(chatId, s) && consentDone(s) && (s.originalStory || s.story)) {
+        gate.markConcern(s.scope, s.originalStory || s.story);
+      }
       if (r.kind === 'urgent') { s.story = body; s.originalStory = body; applyStop(s); } // запрет — на это сообщение
+      else if (r.kind === 'concern') {
+        s.heavyFrom = s.deliveries || 0; // идущий ролик с призывом не уходит
+        s.helpFirst = new Promise((res) => { r.helpDone = res; }); // реплика об удержании — после блока помощи
+      }
       else if (r.kind === 'unknown') {
         // Ролика нет: отменяются все идущие доставки. fresh — отмена новая (иначе «не получилось» уже отправлено).
         r.fresh = !!s.delivering && (s.veto || 0) < (s.deliveries || 0); // ролик уже ушёл — «не получилось» не шлём
@@ -1208,7 +1301,7 @@ export function createBot({
     const own = body ? assessRisk(body).level : 'none';
     const cont = body ? continuationLevel(seenStory(s), body) : 'none';
     const level = cont !== 'none' ? cont : own;
-    if (level === 'none' && trivial(body)) return consentDone(s) && !s.forgetAfter ? sendSafe(chatId, TEXT.rendering) : undefined;
+    if (level === 'none' && trivial(body)) return consentDone(s) && !s.forgetAfter && !heldHeavy(s, s.deliveries || 0, s.renderHeavy) ? sendSafe(chatId, TEXT.rendering) : undefined;
     const epoch = s.deliveryEpoch || 0;
     // Самостоятельное сообщение проверяется без прежнего рассказа (QA PR 16, п. 2).
     const hold = decide(chatId, s, body, level, cont !== 'none' ? continuationContext(seenStory(s), body) : body);
@@ -1233,16 +1326,15 @@ export function createBot({
       return sendSafe(chatId, r.help ? TEXT.tryLater() : TRY_LATER_TEXT);
     }
     if (r.kind === 'concern') {
-      // Доставка уже отменена с «не получилось»: второго ответа нет; контактов в нём не было — блок помощи.
-      if ((s.veto || 0) >= (s.deliveries || 0) && (s.deliveries || 0) > 0) {
-        if (!s.vetoHelp) await helpOnce();
-        return logSafety({ level: 'concern', at: 'rendering' });
-      }
-      await sendSafe(chatId, helpMessage('concern'));
+      try {
+        // Доставка уже отменена с «не получилось»: второго ответа нет; контактов в нём не было — блок помощи.
+        if ((s.veto || 0) >= (s.deliveries || 0) && (s.deliveries || 0) > 0) { if (!s.vetoHelp) await helpOnce(); }
+        else await sendSafe(chatId, helpMessage('concern'));
+      } finally { r.helpDone?.(); } // блок помощи отправлен (или не удался) — можно реплику об удержании
       return logSafety({ level: 'concern', at: 'rendering' });
     }
     // «Собираю ролик» (и эхо) — только если ролик ещё может уйти: противоречивых обещаний нет.
-    const stillDelivering = () => s.delivering && consentDone(s) && !s.forgetAfter && (s.deliveryEpoch || 0) === epoch && (s.veto || 0) < (s.deliveries || 0) && s.verdict !== 'blocked';
+    const stillDelivering = () => s.delivering && consentDone(s) && !s.forgetAfter && (s.deliveryEpoch || 0) === epoch && (s.veto || 0) < (s.deliveries || 0) && s.verdict !== 'blocked' && !heldHeavy(s, s.deliveries || 0, s.renderHeavy);
     if (!stillDelivering()) return;
     if (echo) await sendSafe(chatId, echo); // эхо расшифровки — только при безопасном исходе и необязательно
     if (stillDelivering()) return sendSafe(chatId, TEXT.rendering);
@@ -1266,6 +1358,7 @@ export function createBot({
   function deleteRequest(chatId, s = sessions.get(chatId), { checkLog = true } = {}) {
     const known = !!(s?.consentedBefore || Object.keys(s?.consent?.given || {}).length || s?.consent?.marking || consentedChats.has(chatId));
     consentedChats.delete(chatId);
+    if (s) dropGenreAsk(s);
     sessions.delete(chatId);
     revokeMarks(chatId);
     (known ? mark(chatId, 'delete', 'withdraw') : checkLog ? withdrawIfLogged(chatId, 'delete') : Promise.resolve()).catch((e) => logError('consent.withdraw', e));
@@ -1323,7 +1416,7 @@ export function createBot({
     // /start всегда начинает подтверждения заново: до нового согласия метрик нет, событие «start» не пишется.
     if (bare === 'start') { s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
     if (bare === 'year') {
-      s.stage = 'idle'; s.period = 'year';
+      dropGenreAsk(s); s.stage = 'idle'; s.period = 'year';
       const logged = logMetric(chatId, 'year');
       try { return await (consentDone(s) ? tg.send(chatId, say.year) : startConsent(chatId, s)); } finally { await logged; }
     }
@@ -1507,18 +1600,19 @@ export function createBot({
       body = foreign ? (foreign[1] || '').trim() : cmd && KNOWN_COMMANDS.has(cmd.name) ? cmd.tail : text.replace(/^\/+/, '').trim();
       if (!body) return; // «/», «//» — не команда и не рассказ: без ответа
     }
-    if (body.length < 12) return shortText(chatId, s, body);
+    // короткий ответ на вопрос о жанре («комедия») жанр не выбирает: вопрос с кнопками ещё раз, рассказ остаётся
+    if (body.length < 12) return s.stage === 'genre' && s.genreAsk ? shortText(chatId, s, body, TEXT.genreAsk, { reply_markup: genreKeyboard(s.genreAsk.token) }) : shortText(chatId, s, body);
     return handleStory(chatId, s, body, 'text');
   }
 
   // Короткий текст (< 12 знаков; PR 15): локальный фильтр ≠ none → путь рассказа (остановка и помощь, без «подробнее»);
   // иначе — «Расскажи чуть подробнее». Модельной проверки коротких текстов нет (решение владельца кода 13.11 15:00):
   // модельная проверка одна — перед рендером. Текст в журнал и метрики не пишется.
-  async function shortText(chatId, s, text, reply = TEXT.more) {
+  async function shortText(chatId, s, text, reply = TEXT.more, extra) {
     // Запрещённый раньше текст (например, моделью в окне до отправки) — снова остановка, а не «подробнее».
     // Строчное продолжение бытовой формы (решение 16.11, (б)) — и для коротких сообщений: «и ядом» после «Отравлюсь шавермой.».
     if (assessRisk(text).level !== 'none' || continuationLevel(seenStory(s), text) !== 'none' || isBlocked(s, text) || gate.status(s.scope, text).kind === 'safety') return handleStory(chatId, s, text, 'text');
-    return tg.send(chatId, reply);
+    return tg.send(chatId, reply, extra);
   }
 
   async function onCallback(q) {
@@ -1557,6 +1651,7 @@ export function createBot({
     if (!consentDone(s) && s.stage !== 'help') return;
     const [action, idPart] = data.split(':');
     if (s.stage === 'rendering') return tg.send(chatId, TEXT.rendering);
+    if (action === 'genre') return onGenre(chatId, s, idPart, data.split(':')[2]);
     // Кнопка работает только для текущего черновика, прошедшего проверку безопасности.
     const current = s.episode && s.verdict === 'ok' && (s.stage === 'draft' || s.stage === 'watched') && Number(idPart) === s.draftId;
     if (!current) return tg.send(chatId, s.stage === 'help' ? helpMessage('urgent') : say.noDraft);
@@ -1756,7 +1851,7 @@ async function main() {
   }
   const metrics = makeMetrics();
   const consentLog = makeConsentLog(CONSENT_FILE, { hash: metrics.hash });
-  const bot = createBot({ tg, ledger, metrics, consentLog, admission, renderTimeoutMs: renderTimeoutFromEnv(), botName: me.username, voice: voiceEnabled(), watermark });
+  const bot = createBot({ tg, ledger, metrics, consentLog, admission, renderTimeoutMs: renderTimeoutFromEnv(), botName: me.username, voice: voiceEnabled(), watermark, genreChoice: true });
   setInterval(() => { bot.sweep(); if (admission) admission.sweep(); }, 10 * 60 * 1000).unref();
   // Снимок состояния для внешнего наблюдателя (Б6 п. 5): раз в минуту, без номеров и текстов; отправок наружу нет.
   const health = makeHealth();

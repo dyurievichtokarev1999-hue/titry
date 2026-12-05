@@ -285,6 +285,8 @@ export function createApp({
           outPath: files[0], posterPath: files[1],
           preset: ['preview', 'standard', 'hd'].includes(body.preset) ? body.preset : 'standard',
           still: !!body.still, watermark: body.watermark ? watermark : false, signal,
+          // тяжёлый рассказ — без крупного призыва, как в боте (решение координатора 03.12)
+          cta: risk.level === 'none' && !gate.hasConcern(SCOPE, story),
         }), renderTimeoutMs, { files });
       });
       rendering = job.catch(() => {});
