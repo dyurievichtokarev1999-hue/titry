@@ -291,7 +291,7 @@ test('бот: правка не возвращает исключённый фр
     if (s.episode) assert.equal(JSON.stringify(s.episode), was, `${edit}: черновик не изменён`);
     if (s.episode) assert.doesNotMatch(fields(s.episode), THREAT_WORDS, edit);
     assert.ok(!b.texts().some((t) => t.startsWith(REPLY)), `${edit}: реплики нехватки нет`);
-    await b.press(`play:${s.draftId}`);
+    await b.press(`play:${s.draftToken}`);
     // Один вердикт на правку: либо остановка сразу на правке (тогда ролика нет), либо прежний черновик собирается
     // без остановки на «Смотреть» (разбор 940f41cc).
     assert.ok(!b.events.some((e) => e.event === 'safety' && e.at === 'render'), `${edit}: нет остановки на рендере`);
@@ -302,7 +302,7 @@ test('бот: правка не возвращает исключённый фр
   await u.say(MIX);
   await u.say('+ Мысль — не хочу больше жить');
   assert.match(u.texts().at(-1), HELP, 'правка с urgent сразу ведёт к остановке');
-  await u.press(`play:${u.bot.sessions.get(chat.id).draftId}`);
+  await u.press(`play:${u.bot.sessions.get(chat.id).draftToken}`);
   assert.match(u.texts().at(-1), HELP);
   assert.equal(u.counters.render, 0);
 });
