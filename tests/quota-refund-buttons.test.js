@@ -38,11 +38,13 @@ test('Критик PR 52: отказ «Монтирую…» — 0 вызово�
   let failOnce = true;
   const b = setup({ admission, send: (t) => { if (failOnce && t === TEXT.working) { failOnce = false; throw new Error('telegram'); } } });
   await b.say('Утром я переставил кресло.');
+  const tok = b.s().genreAsk.token;
   await b.pickGenre();
   assert.equal(b.n.draft, 0, 'модель не вызвана');
   assert.equal(b.n.untake, 1, 'один возврат');
   assert.equal(b.s().stage, 'idle');
-  await b.press(`genre:trailer:${'x'.repeat(8)}`); // повторное нажатие ничего не делает и не возвращает второй раз
+  await b.press(`genre:trailer:${tok}`); // повторное нажатие той же кнопки ничего не делает и не возвращает второй раз
+  assert.equal(b.n.draft, 0);
   assert.equal(b.n.untake, 1);
   await b.say('Вечером я переставил лампу.');
   assert.ok(b.s().genreAsk, 'попытка возвращена: следующий рассказ принят');

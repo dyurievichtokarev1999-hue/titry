@@ -136,7 +136,7 @@ test('бот: правка с concern → строка не берётся, ре
 test('бот: правка с urgent → остановка как у рассказа: карточка urgent, черновик уничтожен, без нехватки', async () => {
   const b = botSetup();
   await b.say(SAFE);
-  const old = b.s().draftId;
+  const old = b.s().draftToken;
   const log = await quiet(() => b.say('2: не хочу больше жить'));
   assert.equal(b.texts().at(-1), helpMessage('urgent'));
   assert.equal(b.s().episode, null);
@@ -241,7 +241,7 @@ test('(а) бот: нехватка у заготовки → только ре�
   assert.doesNotMatch(b.texts().join('\n'), /Нужно хотя бы|⚠/);
   assert.equal(b.s().episode, null);
   assert.deepEqual(b.events, [{ event: INSUFFICIENT_MATERIAL }]);
-  for (let n = 0; n <= 2; n++) await b.press(`play:${n}`);
+  for (const n of [0, 1, 2, b.s()?.draftToken]) await b.press(`play:${n}`);
   assert.equal(b.counters.render, 0); assert.equal(b.counters.video, 0);
 });
 

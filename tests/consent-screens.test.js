@@ -249,7 +249,7 @@ test('черновик, который готовился до повторно�
   for (const d of ['cs:intro:next', 'cs:pd:yes', 'cs:age:no']) await b.press(d);
   release();
   await pending;
-  for (let id = 0; id <= 3; id++) { await b.press(`play:${id}`); await b.press(`mood:${id}`); await b.press(`music:${id}`); }
+  for (const id of [0, 1, 2, 3, b.s()?.draftToken]) { await b.press(`play:${id}`); await b.press(`mood:${id}`); await b.press(`music:${id}`); }
   assert.equal(b.n.draft, 1);
   assert.equal(b.n.render, 0, 'рендер не поставлен');
   assert.equal(b.n.story, 0, 'метрика story не записана');

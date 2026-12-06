@@ -60,7 +60,7 @@ test('бот: неполные ответы и max_tokens+true — render и sen
       const chat = { id: 776600, type: 'private' };
       await bot.handleUpdate({ message: { chat, text: STORY } });
       assert.ok(!sent.some((m) => m.extra?.reply_markup?.inline_keyboard?.some((row) => row.some((b) => /^play:/.test(b.callback_data)))), `${name}: нет кнопки ролика`);
-      await bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat } } });
+      await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat } } });
       assert.equal(renders, 0, name);
       assert.equal(videos, 0, name);
     } finally { await fs.rm(dir, { recursive: true, force: true }); }

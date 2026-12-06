@@ -204,7 +204,7 @@ test('бот: нехватка после concern → ровно одна отп
     assert.doesNotMatch(b.texts().join('\n'), /Для этого рассказа ролика не будет/, `${id}: не карточка urgent`);
     assert.deepEqual(b.events, [{ event: 'insufficient_after_exclusion' }], `${id}: метрика без текста и номеров`);
     // Кнопки прежних черновиков ничего не запускают, ролика нет.
-    for (let n = 0; n <= 3; n++) await b.press(`play:${n}`);
+    for (const n of [0, 1, 2, 3, b.bot.sessions.get(chat.id)?.draftToken]) await b.press(`play:${n}`);
     assert.equal(b.counters.render, 0); assert.equal(b.counters.video, 0);
     assert.equal(b.bot.sessions.get(chat.id).episode, null);
   }
