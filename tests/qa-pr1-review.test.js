@@ -81,11 +81,11 @@ test('B1: монтажная — модельная проверка на пря
     assert.equal((await r.json()).unknown, true);
   });
   assert.equal(renders.length, 0);
+  // Решение 06.12 (имена в монтажной): без ответа модели нет списка имён; заглавное слово рассказа в эпизоде — подозрение на имя, ролика нет.
   await run(async () => { throw new Error('сеть'); }, async (post) => {
-    assert.equal((await post('/api/render', body)).status, 200, 'локально чисто + «неизвестно» — ролик делается');
+    assert.equal((await post('/api/render', body)).status, 503, 'локально чисто + «неизвестно», без списка имён — ролика нет');
   });
-  assert.equal(renders.length, 1);
-  renders.length = 0;
+  assert.equal(renders.length, 0);
   await run(async () => false, async (post) => {
     assert.equal((await post('/api/render', body)).status, 200);
   });

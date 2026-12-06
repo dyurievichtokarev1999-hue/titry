@@ -1115,8 +1115,8 @@ export function threatPronounFilter(story) {
 }
 
 /** validateEpisode + правило «угроза не становится титром». Для всех серверных проверок выдачи. */
-export function validateSafeEpisode(ep, story) {
-  const v = validateEpisode(ep, story);
+export function validateSafeEpisode(ep, story, opts) {
+  const v = validateEpisode(ep, story, opts);
   // правки человека для угроз читаются как продолжение рассказа (разделитель — только для сверки слов)
   const extra = threatErrors(joinEdits(story), ep);
   return extra.length ? { ...v, ok: false, errors: [...(v.errors || []), ...extra] } : v;

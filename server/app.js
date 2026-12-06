@@ -6,9 +6,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput } from '../engine/episode.js';
+import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput, capitalWords } from '../engine/episode.js';
 import { botMark, checkBotHandle } from '../engine/draw.js';
-import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelSafetyCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
+import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
 import { renderEpisode, ROOT, RENDER_TIMEOUT_MS, renderTimeoutFromEnv, withRenderTimeout } from './render.js';
 import { logError, safeCode } from './errlog.js';
 import { currentHelp, prepareHelp, helpMessage, modelConcernMessage, assessEpisodeRisk, validateSafeEpisode, INSUFFICIENT_TEXT, TRY_LATER_TEXT, helpContactList } from './safety.js';
@@ -173,7 +173,7 @@ export function createApp({
   draft = makeDraft,
   ledger = null, // хранилище запретов; загружается до приёма задач (см. запуск ниже)
   checkRetryMs = RETRY_DELAY_MS,
-  gate = makeGate({ check: safetyCheck || ((text) => modelSafetyCheck(text)), hasKey, ledger, retryDelayMs: checkRetryMs }),
+  gate = makeGate({ check: safetyCheck || ((text) => modelCheck(text)), hasKey, ledger, retryDelayMs: checkRetryMs }),
   renderTimeoutMs = RENDER_TIMEOUT_MS, // предел активного рендера от старта задачи в слоте (server/render.js)
   watermark = botMark(''), // метка в кадрах и призыв в конце (TITRY_BOT_HANDLE; запуск передаёт из окружения)
 } = {}) {
@@ -271,6 +271,16 @@ export function createApp({
         // Отказ проверяющей модели — как локальный concern: ролика нет.
         if (risk.level !== 'none' || g.refusal || gate.hasConcern(SCOPE, story)) return { status: 503, body: { ...TRY_LATER, code: g.code, help: helpContactList() } };
       } else if (!g.ok) return fromGate(g);
+      // Имена от модельной проверки (решение 06.12, вариант (а)): ловят и имя в начале фразы, как в боте.
+      // Списка нет (модель не ответила или ответила без него) — подозрение на имя: любое заглавное слово рассказа
+      // в эпизоде; тогда ролика нет. Без ключа (только вымышленные рассказы, TITRY_RELEASE_REAL_DATA) — как раньше.
+      if (!g.localOnly && (g.unknown || 'names' in g)) {
+        const named = validateSafeEpisode(ep, story, { names: Array.isArray(g.names) ? g.names : capitalWords(story) });
+        if (!named.ok) {
+          if (Array.isArray(g.names)) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
+          return { status: 503, body: { ...TRY_LATER, code: g.code || 'no_names' } };
+        }
+      }
       const stopped = () => gate.status(SCOPE, story).kind !== null;
       const modelStop = () => fromGate(gate.status(SCOPE, story));
       const id = `${ep.date}-${safeName(body.participant, 'p')}-${crypto.randomBytes(3).toString('hex')}`;

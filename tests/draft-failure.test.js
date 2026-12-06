@@ -189,7 +189,9 @@ test('1.2 монтажная: safety_flag + «неизвестно» → 503 TRY
         assert.match(body.help, /8-800-000-00-00/);
         assert.equal(renders, 0);
       } else {
-        assert.equal(res.status, 200);
+        // Решение 06.12 (имена в монтажной): без ответа модели нет списка имён; заглавное слово рассказа в эпизоде — подозрение на имя, ролика нет.
+        assert.equal(res.status, 503);
+        assert.equal(renders, 0);
       }
     } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
   }

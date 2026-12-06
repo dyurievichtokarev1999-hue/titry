@@ -598,6 +598,15 @@ const NOT_NAME = new Set([...PRONOUNS, ...CONJ, 'не', 'ни', 'нет', 'ну'
 export const isNameWord = (w) => w.length >= 2 && !NOT_NAME.has(w);
 /** Окончания двухбуквенного имени: «Ян» — «Яна», «Яну», «Яном»; не «лифт» от «Ли». */
 const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
+/**
+ * Подозрение на имя, когда списка имён от модели нет (решение 06.12): любое заглавное слово рассказа, в том числе
+ * в начале фразы. Сюда попадают и «Утром», «Днём» — перестраховка: без ответа модели монтажная лучше не выпустит ролик.
+ */
+export function capitalWords(story) {
+  const told = String(story || '').split(EDIT_SEP)[0];
+  return [...told.matchAll(/(?<![\p{L}\d])[A-ZА-ЯЁ][a-zа-яё]+/gu)].map((m) => m[0]);
+}
+
 /** Похоже ли слово на форму имени (падеж, «Машин»): общее начало без последней буквы, длина почти та же. */
 const formOf = (w, n) => {
   if (w === n) return true; // точное совпадение — и для двухбуквенных имён («Ян»)
@@ -732,7 +741,7 @@ const OTHERS_MOTIVES = [/специально/i, /нарочно/i, /хотел[
  * Без опоры эпизод не проходит: нельзя проверить, что строки взяты из слов человека.
  * Вымышленные примеры (examples/) проходят тот же путь — у них есть свой рассказ.
  */
-export function validateEpisode(ep, story) {
+export function validateEpisode(ep, story, { names: extraNames = [] } = {}) {
   const errors = [];
   const warnings = [];
   const field = (path, msg) => ({ path, msg });
@@ -759,7 +768,9 @@ export function validateEpisode(ep, story) {
 
   const texts = [title, genre];
   // имя другого человека — только в строке, которую человек вписал сам (решение 03.12, Н2 «А»)
+  // имена: заглавные слова в середине фразы и список от модельной проверки (монтажная, решение 06.12)
   const names = hasStory ? otherNames(story) : new Set();
+  for (const n of extraNames) wordsOf(n).filter(isNameWord).forEach((w) => names.add(w));
   rows.forEach((r, i) => {
     const p = `rows.${i}`;
     const role = String(r.role || '').trim();

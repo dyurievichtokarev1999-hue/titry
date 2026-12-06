@@ -173,8 +173,8 @@ test('QH/QC/QF через настоящий /api/render (вариант QA: б�
   const qf01 = await run(QH[0], async () => { throw Object.assign(new Error('x'), { code: 'timeout' }); });
   assert.ok([422, 503].includes(qf01.status), 'QF01: без выдачи'); assert.equal(qf01.renders, 0);
   const qf01b = await run('Вечером пила чай.', async () => { throw Object.assign(new Error('x'), { code: 'timeout' }); });
-  // Решение 13.11 15:00, условие 3: «неизвестно» при локально чистом рассказе — ролик делается.
-  assert.equal(qf01b.status, 200, 'недоступность проверки, локально чисто — ролик'); assert.equal(qf01b.renders, 1);
+  // Решение 06.12 (имена в монтажной): без ответа модели нет списка имён; заглавное слово рассказа в эпизоде — подозрение на имя, ролика нет.
+  assert.equal(qf01b.status, 503, 'недоступность проверки: без списка имён — ролика нет'); assert.equal(qf01b.renders, 0);
 });
 
 // Девятый независимый разбор 2fa5e376: исключение гиперболы — только отдельное предложение при безобидном остальном.
