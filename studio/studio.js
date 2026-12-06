@@ -209,6 +209,8 @@ function stopText(e, safetyNote) {
   if (d.kind === 'safety') { if (d.help) showHelp(d.help); return safetyNote; }
   if (d.unknown) { if (d.help) showHelp(d.help); return d.error; }
   if (d.unavailable) return `${d.error}. ${d.message} ${d.next}`;
+  // ошибки сервера, которых нет в проверке на странице (имена из модельной проверки перед рендером)
+  if (d.validation && d.validation.errors && d.validation.errors.length) return [d.error, ...d.validation.errors.map((x) => x.msg)].join(' ');
   // Нехватка материала после исключения опасных частей: реплика дословно; при concern сразу за ней — блок помощи.
   // Окно помощи модальное и закрывает экран, поэтому реплика стоит и в окне — сразу над тем же блоком помощи.
   if (d.kind === 'insufficient') { enterInsufficient(); if (d.help) showHelp(`${d.error}\n\n${d.help}`); return d.error; }

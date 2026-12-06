@@ -601,6 +601,7 @@ const SHORT_NAME_END = /^(?:а|у|ом|ем|е|ой|ей|ы|и|ю|я)$/;
 /**
  * Подозрение на имя, когда списка имён от модели нет (решение 06.12): любое заглавное слово рассказа, в том числе
  * в начале фразы. Сюда попадают и «Утром», «Днём» — перестраховка: без ответа модели монтажная лучше не выпустит ролик.
+ * shortcut: имя, написанное строчными, без ответа модели не видно; если такие рассказы будут — без списка имён не рендерить вовсе.
  */
 export function capitalWords(story) {
   const told = String(story || '').split(EDIT_SEP)[0];
@@ -770,7 +771,7 @@ export function validateEpisode(ep, story, { names: extraNames = [] } = {}) {
   // имя другого человека — только в строке, которую человек вписал сам (решение 03.12, Н2 «А»)
   // имена: заглавные слова в середине фразы и список от модельной проверки (монтажная, решение 06.12)
   const names = hasStory ? otherNames(story) : new Set();
-  for (const n of extraNames) wordsOf(n).filter(isNameWord).forEach((w) => names.add(w));
+  for (const n of Array.isArray(extraNames) ? extraNames : []) wordsOf(n).filter(isNameWord).forEach((w) => names.add(w));
   rows.forEach((r, i) => {
     const p = `rows.${i}`;
     const role = String(r.role || '').trim();

@@ -243,6 +243,7 @@ export function createApp({
     },
 
     'POST /api/validate': async (req) => {
+      // Подсказка без модели: имена в начале фразы ловит только /api/render (имена из модельной проверки).
       const body = await readJson(req);
       const ep = studioEpisode(body.episode);
       // длина рассказа ограничивается до проверки (тот же предел, что у черновика)
@@ -263,8 +264,10 @@ export function createApp({
       // Инвариант: после остановки по рассказу ни один запрос с ним не запускает рендер и не отдаёт ролик.
       // Ответ «можно» никогда не снимает остановку — ни повторный, ни пришедший позже из параллельного запроса.
       // Разрешение действует только для проверенной сейчас версии (рассказ + строки + пост + название/жанр).
-      // Одна модельная проверка на всём, что попадёт в ролик. «Неизвестно» и после повтора (условие 3): локально
-      // чисто — рендер; есть concern — ролика нет, короткий ответ и контакты. Нет ключа — только локальный фильтр.
+      // Одна модельная проверка на всём, что попадёт в ролик. «Неизвестно» и после повтора: есть concern — ролика нет,
+      // короткий ответ и контакты; локально чисто — ниже проверка имён без списка (решение 06.12). Нет ключа — только
+      // локальный фильтр. Проверка (modelCheck) отдаёт { flagged, names }; голый true/false — только подставы в тестах,
+      // без names проверка имён от модели не делается.
       const g = await gate.verify(SCOPE, story, ep, `${story}\n${episodeToText(ep)}`);
       if (g.unknown) {
         logError('check', { code: g.code });
@@ -278,6 +281,7 @@ export function createApp({
         const named = validateSafeEpisode(ep, story, { names: Array.isArray(g.names) ? g.names : capitalWords(story) });
         if (!named.ok) {
           if (Array.isArray(g.names)) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
+          if (!g.unknown) logError('check', { code: 'no_names' });
           return { status: 503, body: { ...TRY_LATER, code: g.code || 'no_names' } };
         }
       }
