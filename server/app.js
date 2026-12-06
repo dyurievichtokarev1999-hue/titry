@@ -11,7 +11,7 @@ import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
 import { renderEpisode, ROOT, RENDER_TIMEOUT_MS, renderTimeoutFromEnv, withRenderTimeout } from './render.js';
 import { logError, safeCode } from './errlog.js';
-import { currentHelp, prepareHelp, helpMessage, modelConcernMessage, assessEpisodeRisk, validateSafeEpisode, INSUFFICIENT_TEXT, TRY_LATER_TEXT, helpContactList } from './safety.js';
+import { currentHelp, prepareHelp, helpMessage, modelConcernMessage, assessEpisodeRisk, validateSafeEpisode, INSUFFICIENT_TEXT, TRY_LATER_TEXT, NAMES_UNCHECKED_TEXT, helpContactList } from './safety.js';
 import { makeGate, modelModeAtStart, RETRY_DELAY_MS } from './gate.js';
 import { processLedger, KEY_ENV, KEY_VERSION_ENV } from './ledger.js';
 
@@ -148,6 +148,7 @@ const UNAVAILABLE = {
 };
 // Модель не ответила и после повтора, а в ролике есть локальный concern (условие 3 решения 13.11 15:00): ролика нет.
 const TRY_LATER = { unknown: true, error: TRY_LATER_TEXT };
+const NAMES_UNCHECKED = { ...TRY_LATER, error: NAMES_UNCHECKED_TEXT };
 
 // Нехватка материала после исключения опасных частей (внутренняя причина insufficient_after_exclusion):
 // 422 с kind 'insufficient' и одной репликой редактора повествования, дословно. Без черновика, validation, risk
@@ -282,7 +283,7 @@ export function createApp({
         if (!named.ok) {
           if (Array.isArray(g.names)) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
           if (!g.unknown) logError('check', { code: 'no_names' });
-          return { status: 503, body: { ...TRY_LATER, code: g.code || 'no_names' } };
+          return { status: 503, body: { ...NAMES_UNCHECKED, code: g.code || 'no_names' } };
         }
       }
       const stopped = () => gate.status(SCOPE, story).kind !== null;

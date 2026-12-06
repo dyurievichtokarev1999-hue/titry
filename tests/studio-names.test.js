@@ -71,3 +71,16 @@ test('контракт проверки не завязан на провайд�
   assert.deepEqual(await modelCheck(STORY, { client: client({ safety_flag: true, names: ['Тамила'] }) }), { flagged: true, names: null });
   assert.deepEqual(await modelCheck(STORY, { client: client({ safety_flag: false }) }), { flagged: false, names: null }, 'без names — список не получен');
 });
+
+test('503 без списка имён — понятный текст без кодов: «не получилось проверить имена», попробовать позже', async () => {
+  const { NAMES_UNCHECKED_TEXT } = await import('../server/safety.js');
+  for (const check of [() => { throw Object.assign(new Error('x'), { code: 'timeout' }); }, () => ({ flagged: false, names: null })]) {
+    await withApp(check, async (render) => {
+      const r = await render(ep([NAME_ROW, SAFE[0]]));
+      assert.equal(r.status, 503);
+      assert.equal(r.body.error, NAMES_UNCHECKED_TEXT);
+    });
+  }
+  assert.match(NAMES_UNCHECKED_TEXT, /имён/); assert.match(NAMES_UNCHECKED_TEXT, /позже/);
+  assert.doesNotMatch(NAMES_UNCHECKED_TEXT, /[A-Za-z_]{2,}|\d/, 'без технических кодов');
+});
