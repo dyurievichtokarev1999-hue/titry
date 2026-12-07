@@ -29,9 +29,8 @@ function setup({ check, hasKey, draft = good } = {}) {
     checkRetryMs: 0,
     render: async (e, o) => { counters.render++; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
-  let draftId = 0;
-  const story = async () => { await bot.handleUpdate({ message: { chat, text: ex.story } }); draftId++; };
-  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${draftId}`, message: { chat } } });
+  const story = async () => { await bot.handleUpdate({ message: { chat, text: ex.story } }); };
+  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat } } });
   return { bot, sent, counters, clock, story, play, last: () => sent[sent.length - 1] };
 }
 
@@ -41,7 +40,7 @@ test('бот S02: отдельная проверка true → сообщени�
   assert.match(b.last(), HELP);
   // Новый черновик того же рассказа не появляется (остановка), и ни одна кнопка не запускает рендер.
   await b.story();
-  for (let n = 0; n <= 6; n++) await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${n}`, message: { chat } } });
+  await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
   assert.equal(b.counters.render, 0); assert.equal(b.counters.video, 0);
   assert.equal(b.counters.check, 1, 'после остановки рассказ больше не проверяется');
 });
@@ -90,7 +89,7 @@ test('бот V04: /delete во время отдельной проверки �
 const del = (b) => b.bot.handleUpdate({ message: { chat, text: '/delete' } });
 const freshPlay = async (b, story = ex.story) => {
   await b.bot.handleUpdate({ message: { chat, text: story } });
-  for (let n = 0; n <= 3; n++) await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${n}`, message: { chat } } });
+  await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
 };
 
 test('бот D01: обычное удаление без запрета — новый рассказ после /delete выдаётся', async () => {
@@ -122,11 +121,11 @@ test('бот D04: отказ удаления статистики — deleteFai
     render: async (e, o) => { counters.render++; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  await bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat } } });
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
   await bot.handleUpdate({ message: { chat, text: '/delete' } });
   assert.match(sent[sent.length - 1], /подтвердить не получилось/);
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  for (let n = 0; n <= 3; n++) await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${n}`, message: { chat } } });
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
   assert.match(sent[sent.length - 1], HELP);
   assert.equal(counters.render, 0); assert.equal(counters.video, 0);
 });
@@ -136,7 +135,7 @@ test('бот: другой участник не затронут запрето
   await b.story(); await b.play();
   const other = { id: 77002, type: 'private' };
   await b.bot.handleUpdate({ message: { chat: other, text: ex.story } });
-  await b.bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat: other } } });
+  await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.bot.sessions.get(other.id)?.draftToken}`, message: { chat: other } } });
   assert.equal(b.counters.render, 1); assert.equal(b.counters.video, 1);
 });
 
@@ -212,7 +211,7 @@ test('бот /delete: запись safety + идущая проверка (вы�
     const c = setup({ check: async () => { calls++; if (calls === 1) return true; await held; return false; } });
     await c.story(); await c.play(); // safety для первого рассказа
     await c.bot.handleUpdate({ message: { chat, text: `${ex.story} Вечером пила чай.` } });
-    const p = c.bot.handleUpdate({ callback_query: { id: 'q', data: 'play:3', message: { chat } } });
+    const p = c.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${c.bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
     await new Promise((r) => setTimeout(r, 20));
     await del(c);
     assert.equal(c.last(), [

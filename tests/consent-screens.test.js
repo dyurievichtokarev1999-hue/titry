@@ -249,7 +249,7 @@ test('черновик, который готовился до повторно�
   for (const d of ['cs:intro:next', 'cs:pd:yes', 'cs:age:no']) await b.press(d);
   release();
   await pending;
-  for (let id = 0; id <= 3; id++) { await b.press(`play:${id}`); await b.press(`mood:${id}`); await b.press(`music:${id}`); }
+  for (const id of [0, 1, 2, 3, b.s()?.draftToken]) { await b.press(`play:${id}`); await b.press(`mood:${id}`); await b.press(`music:${id}`); }
   assert.equal(b.n.draft, 1);
   assert.equal(b.n.render, 0, 'рендер не поставлен');
   assert.equal(b.n.story, 0, 'метрика story не записана');
@@ -264,7 +264,7 @@ test('/start во время подготовки ролика: согласие
   await b.say('/start');
   for (const d of ['cs:intro:next', 'cs:pd:yes', 'cs:age:yes']) await b.press(d);
   await b.say(STORY);
-  const id = b.s().draftId;
+  const id = b.s().draftToken;
   const playing = b.press(`play:${id}`);
   try {
     for (let i = 0; i < 200 && !(b.n.render === 1 && b.s().delivering); i++) await new Promise((r) => setImmediate(r));
@@ -286,7 +286,7 @@ async function delivering(b) {
   await b.say('/start');
   for (const d of ['cs:intro:next', 'cs:pd:yes', 'cs:age:yes']) await b.press(d);
   await b.say(STORY);
-  const id = b.s().draftId;
+  const id = b.s().draftToken;
   const p = b.press(`play:${id}`); await ticks();
   assert.ok(b.s().delivering, 'ролик готовится');
   return { id, p };
@@ -615,7 +615,7 @@ test('метрики после /delete: поздняя кнопка откли�
   const b = setup(['pd', 'age']);
   await consentAll(b, ['pd', 'age']);
   await b.say(STORY);
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   assert.equal(b.n.video, 1);
   assert.ok(b.events.includes('story') && b.events.includes('render'), 'после согласия метрики пишутся');
   const cycle = b.s().consent.cycle; // метка в кнопках отклика под роликом
@@ -630,7 +630,7 @@ test('метрики после /delete: поздняя кнопка откли�
   assert.ok(b.texts().includes(helpMessage('concern')), 'помощь по «тяжелее» показана и без записи');
   // Новое согласие: кнопка старого ролика (прежний цикл) по-прежнему не пишется; новый рассказ — пишется.
   await consentAll(b, ['pd', 'age']);
-  await b.say(STORY); await b.press(`play:${b.s().draftId}`);
+  await b.say(STORY); await b.press(`play:${b.s().draftToken}`);
   const fresh = b.events.length;
   const vid2 = [...b.s().feedbackFor.keys()].at(-1);
   await b.press(`fb:fit:${cycle}:${vid2}`); // номер доставленного ролика допустим, цикл прежний
@@ -660,7 +660,7 @@ test('метрики: новое согласие во время старой �
   const b = setup(['pd', 'age'], { hold: { video: gate } });
   await consentAll(b, ['pd', 'age']);
   await b.say(STORY);
-  const playing = b.press(`play:${b.s().draftId}`);
+  const playing = b.press(`play:${b.s().draftToken}`);
   for (let i = 0; i < 20 && !b.s().delivering; i++) await new Promise((r) => setImmediate(r));
   assert.ok(b.s().delivering, 'доставка идёт');
   await consentAll(b, ['pd', 'age']); // /start и подтверждения заново, пока ролик доставляется
@@ -785,7 +785,7 @@ test('метрики: render старой доставки не пишется �
   await settle(b, b.consent());
   await settle(b, b.say(STORY));
   const n = b.written.length;
-  const playing = b.press(`play:${b.s().draftId}`);
+  const playing = b.press(`play:${b.s().draftToken}`);
   // ждём, пока в очереди окажется запись render (ролик уже отправлен)
   for (let i = 0; i < 200; i++) { await tick(); if (b.q.length) break; }
   assert.ok(b.q.length > 0, 'запись render ждёт в очереди');
@@ -793,7 +793,7 @@ test('метрики: render старой доставки не пишется �
   await settle(b, playing);
   assert.ok(!b.written.slice(n).includes('render'), 'render старой доставки не записан');
   await settle(b, b.say(STORY));
-  await settle(b, b.press(`play:${b.s().draftId}`));
+  await settle(b, b.press(`play:${b.s().draftToken}`));
   assert.equal(b.written.filter((e) => e === 'render').length, 1, 'новая доставка — одна запись render');
 });
 
@@ -818,7 +818,7 @@ test('метрики: render ролика, загруженного до нов�
   const b = setupQueued(['pd', 'age'], { sendVideo: async (c, f, extra, o = {}) => { if (o.ready && !(await o.ready())) return null; await upload; return {}; } });
   await settle(b, b.consent());
   await settle(b, b.say(STORY));
-  const playing = b.press(`play:${b.s().draftId}`);
+  const playing = b.press(`play:${b.s().draftToken}`);
   for (let i = 0; i < 200 && !b.s().delivering; i++) await tick();
   for (let i = 0; i < 50; i++) await tick(); // ready пройдена, загрузка ждёт
   await settle(b, b.consent());

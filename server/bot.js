@@ -293,15 +293,19 @@ export function draftMessage(ep, validation, names = false) {
  */
 export const genreKeyboard = (token) => ({ inline_keyboard: Object.entries(GENRES).map(([code, g]) => [{ text: g.label, callback_data: `genre:${code}:${token}` }]) });
 
-export function draftKeyboard(ep, draftId = 0) {
+/**
+ * Кнопки черновика. token — свой у каждого черновика (QA PR 52, как у кнопок жанра): номер черновика после /delete или
+ * истечения сессии начинается заново, и старая ▶ сработала бы для нового черновика. callback_data — до 14 байт из 64.
+ */
+export function draftKeyboard(ep, token = '') {
   const nextMood = MOODS[MOOD_ORDER[(MOOD_ORDER.indexOf(ep.mood) + 1) % MOOD_ORDER.length]];
   const nextMusic = TRACKS[MUSIC_ORDER[(MUSIC_ORDER.indexOf(ep.music) + 1) % MUSIC_ORDER.length]];
   return {
     inline_keyboard: [
-      [{ text: '▶ Смотреть титры', callback_data: `play:${draftId}` }],
+      [{ text: '▶ Смотреть титры', callback_data: `play:${token}` }],
       // Кнопки меняют на следующую плёнку и музыку; текущие — в сообщении над ними (раньше подпись «Плёнка: X» путала).
-      [{ text: `Другая плёнка: ${nextMood.film}`, callback_data: `mood:${draftId}` }],
-      [{ text: `Другая музыка: ${nextMusic.file ? nextMusic.title : 'тишина'}`, callback_data: `music:${draftId}` }], // отдельные ряды: название трека не обрезается на телефоне
+      [{ text: `Другая плёнка: ${nextMood.film}`, callback_data: `mood:${token}` }],
+      [{ text: `Другая музыка: ${nextMusic.file ? nextMusic.title : 'тишина'}`, callback_data: `music:${token}` }], // отдельные ряды: название трека не обрезается на телефоне
       [{ text: 'Как поправить строку', callback_data: 'edit' }],
     ],
   };
@@ -598,9 +602,14 @@ export function createBot({
     for (const [id, s] of sessions) if (s.touched < limit) { dropGenreAsk(s); sessions.delete(id); }
   }
 
+  // Токен кнопок черновика: новый для каждого номера черновика, плёнка и музыка его не меняют.
+  const draftToken = (s) => {
+    if (s.tokenFor !== s.draftId || !s.draftToken) { s.tokenFor = s.draftId; s.draftToken = crypto.randomBytes(6).toString('base64url'); }
+    return s.draftToken;
+  };
   async function showDraft(chatId, s) {
     s.validation = validateSafeEpisode(s.episode, s.story);
-    await tg.send(chatId, draftMessage(s.episode, s.validation, s.hasNames || otherNames(s.story).size > 0), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, s.draftId) });
+    await tg.send(chatId, draftMessage(s.episode, s.validation, s.hasNames || otherNames(s.story).size > 0), { parse_mode: 'HTML', reply_markup: draftKeyboard(s.episode, draftToken(s)) });
   }
 
   // Остановка по безопасности: прежний черновик уничтожается, рассказ запоминается как запрещённый.
@@ -829,13 +838,14 @@ export function createBot({
     const urgentLocal = cont === 'urgent' || assessRisk(story).level === 'urgent';
     // Повтор рассказа, уже остановленного моделью, — экран остановки ниже, предел не расходуется.
     const stopped = urgentLocal || isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
-    const ticket = admission && !stopped ? admission.take(chatId) : null;
+    let ticket = admission && !stopped ? admission.take(chatId) : null;
     if (ticket === false || ticket === STORE_FAILED) {
       await tg.send(chatId, ticket === false ? TEXT.limitReached : TRY_LATER_TEXT); // сбой записи счётчика — не «достаточно»
       if (cont === 'concern' || assessRisk(story).level === 'concern') await tg.send(chatId, helpMessage('concern'));
       return;
     }
-    const refund = () => { if (ticket) admission.untake(chatId, ticket); };
+    // Возврат ровно один раз: повторный вызов ничего не делает.
+    const refund = () => { if (ticket) { admission.untake(chatId, ticket); ticket = null; } };
     // Новый рассказ сразу отменяет прежний черновик: его кнопки больше ничего не запускают.
     s.episode = null;
     s.skeleton = null;
@@ -903,8 +913,16 @@ export function createBot({
 
   async function buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, genre, date = todayIso(now()) }) {
     const current = () => sameConsent(chatId, s, cycle) && s.draftId === gen && !isBlocked(s, story) && gate.status(s.scope, story).kind !== 'safety';
-    await tg.action(chatId, 'typing');
-    await tg.send(chatId, TEXT.working);
+    try {
+      await tg.action(chatId, 'typing');
+      await tg.send(chatId, TEXT.working);
+    } catch (e) {
+      // Telegram не принял «Монтирую…» (Критик PR 52): модель не вызывается, попытка возвращается. В idle — только тот же
+      // рассказ при том же согласии: новый рассказ, пришедший за время отправки, не трогается. Ошибка — дальше, в журнал.
+      refund();
+      if (sameConsent(chatId, s, cycle) && s.draftId === gen) s.stage = 'idle';
+      throw e;
+    }
     // Согласие сменилось, пока шли ответы: модель не вызывается. Запрет, поставленный за это время, — ниже, после
     // черновика (поздняя остановка), как раньше.
     if (!sameConsent(chatId, s, cycle) || s.draftId !== gen) return refund();
@@ -1654,7 +1672,7 @@ export function createBot({
     if (s.stage === 'rendering') return tg.send(chatId, TEXT.rendering);
     if (action === 'genre') return onGenre(chatId, s, idPart, data.split(':')[2]);
     // Кнопка работает только для текущего черновика, прошедшего проверку безопасности.
-    const current = s.episode && s.verdict === 'ok' && (s.stage === 'draft' || s.stage === 'watched') && Number(idPart) === s.draftId;
+    const current = s.episode && s.verdict === 'ok' && (s.stage === 'draft' || s.stage === 'watched') && !!idPart && idPart === s.draftToken && s.tokenFor === s.draftId;
     if (!current) return tg.send(chatId, s.stage === 'help' ? helpMessage('urgent') : say.noDraft);
     if (action === 'play') return doRender(chatId, s);
     if (action === 'mood') { s.episode.mood = MOOD_ORDER[(MOOD_ORDER.indexOf(s.episode.mood) + 1) % MOOD_ORDER.length]; s.stage = 'draft'; return showDraft(chatId, s); }

@@ -732,7 +732,7 @@ const OTHERS_MOTIVES = [/специально/i, /нарочно/i, /хотел[
  * Без опоры эпизод не проходит: нельзя проверить, что строки взяты из слов человека.
  * Вымышленные примеры (examples/) проходят тот же путь — у них есть свой рассказ.
  */
-export function validateEpisode(ep, story) {
+export function validateEpisode(ep, story, { names: extraNames = [] } = {}) {
   const errors = [];
   const warnings = [];
   const field = (path, msg) => ({ path, msg });
@@ -759,7 +759,9 @@ export function validateEpisode(ep, story) {
 
   const texts = [title, genre];
   // имя другого человека — только в строке, которую человек вписал сам (решение 03.12, Н2 «А»)
+  // имена: заглавные слова в середине фразы и список от модельной проверки (монтажная, решение 06.12)
   const names = hasStory ? otherNames(story) : new Set();
+  for (const n of Array.isArray(extraNames) ? extraNames : []) wordsOf(n).filter(isNameWord).forEach((w) => names.add(w));
   rows.forEach((r, i) => {
     const p = `rows.${i}`;
     const role = String(r.role || '').trim();

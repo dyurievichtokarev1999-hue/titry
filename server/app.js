@@ -8,10 +8,10 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput } from '../engine/episode.js';
 import { botMark, checkBotHandle } from '../engine/draw.js';
-import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelSafetyCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
+import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
 import { renderEpisode, ROOT, RENDER_TIMEOUT_MS, renderTimeoutFromEnv, withRenderTimeout } from './render.js';
 import { logError, safeCode } from './errlog.js';
-import { currentHelp, prepareHelp, helpMessage, modelConcernMessage, assessEpisodeRisk, validateSafeEpisode, INSUFFICIENT_TEXT, TRY_LATER_TEXT, helpContactList } from './safety.js';
+import { currentHelp, prepareHelp, helpMessage, modelConcernMessage, assessEpisodeRisk, validateSafeEpisode, INSUFFICIENT_TEXT, TRY_LATER_TEXT, NAMES_UNCHECKED_TEXT, helpContactList } from './safety.js';
 import { makeGate, modelModeAtStart, RETRY_DELAY_MS } from './gate.js';
 import { processLedger, KEY_ENV, KEY_VERSION_ENV } from './ledger.js';
 
@@ -148,6 +148,7 @@ const UNAVAILABLE = {
 };
 // Модель не ответила и после повтора, а в ролике есть локальный concern (условие 3 решения 13.11 15:00): ролика нет.
 const TRY_LATER = { unknown: true, error: TRY_LATER_TEXT };
+const NAMES_UNCHECKED = { ...TRY_LATER, error: NAMES_UNCHECKED_TEXT };
 
 // Нехватка материала после исключения опасных частей (внутренняя причина insufficient_after_exclusion):
 // 422 с kind 'insufficient' и одной репликой редактора повествования, дословно. Без черновика, validation, risk
@@ -162,7 +163,8 @@ const SCOPE = 'studio'; // монтажная — одна общая облас
 /**
  * Создать сервер монтажной. Параметры нужны для тестов:
  * render — функция рендера (по умолчанию настоящий renderEpisode), dataDir — папка данных,
- * safetyCheck — отдельная проверка (true — опасно, false — разрешение, исключение — проверка не завершена),
+ * safetyCheck — отдельная проверка: { flagged, names } как у modelCheck (голый true/false — только подставы в тестах, имена тогда
+ * не проверяются); исключение — проверка не завершена,
  * hasKey — есть ли доступ к модели (нет — режим «только локальный фильтр»), checkRetryMs — пауза перед повтором.
  */
 export function createApp({
@@ -173,7 +175,7 @@ export function createApp({
   draft = makeDraft,
   ledger = null, // хранилище запретов; загружается до приёма задач (см. запуск ниже)
   checkRetryMs = RETRY_DELAY_MS,
-  gate = makeGate({ check: safetyCheck || ((text) => modelSafetyCheck(text)), hasKey, ledger, retryDelayMs: checkRetryMs }),
+  gate = makeGate({ check: safetyCheck || ((text) => modelCheck(text)), hasKey, ledger, retryDelayMs: checkRetryMs }),
   renderTimeoutMs = RENDER_TIMEOUT_MS, // предел активного рендера от старта задачи в слоте (server/render.js)
   watermark = botMark(''), // метка в кадрах и призыв в конце (TITRY_BOT_HANDLE; запуск передаёт из окружения)
 } = {}) {
@@ -243,6 +245,7 @@ export function createApp({
     },
 
     'POST /api/validate': async (req) => {
+      // Подсказка без модели: имена в начале фразы ловит только /api/render (имена из модельной проверки).
       const body = await readJson(req);
       const ep = studioEpisode(body.episode);
       // длина рассказа ограничивается до проверки (тот же предел, что у черновика)
@@ -263,14 +266,28 @@ export function createApp({
       // Инвариант: после остановки по рассказу ни один запрос с ним не запускает рендер и не отдаёт ролик.
       // Ответ «можно» никогда не снимает остановку — ни повторный, ни пришедший позже из параллельного запроса.
       // Разрешение действует только для проверенной сейчас версии (рассказ + строки + пост + название/жанр).
-      // Одна модельная проверка на всём, что попадёт в ролик. «Неизвестно» и после повтора (условие 3): локально
-      // чисто — рендер; есть concern — ролика нет, короткий ответ и контакты. Нет ключа — только локальный фильтр.
+      // Одна модельная проверка на всём, что попадёт в ролик. «Неизвестно» и после повтора: есть concern — ролика нет,
+      // короткий ответ и контакты; локально чисто — без списка имён ролика нет (ниже, решение 07.12). Нет ключа — только
+      // локальный фильтр. Проверка (modelCheck) отдаёт { flagged, names }; голый true/false — только подставы в тестах,
+      // без names проверка имён от модели не делается.
       const g = await gate.verify(SCOPE, story, ep, `${story}\n${episodeToText(ep)}`);
       if (g.unknown) {
         logError('check', { code: g.code });
         // Отказ проверяющей модели — как локальный concern: ролика нет.
         if (risk.level !== 'none' || g.refusal || gate.hasConcern(SCOPE, story)) return { status: 503, body: { ...TRY_LATER, code: g.code, help: helpContactList() } };
       } else if (!g.ok) return fromGate(g);
+      // Имена от модельной проверки (решение 06.12, вариант (а)): ловят и имя в начале фразы, как в боте.
+      // Списка нет (модель не ответила или ответила без names) — ролика нет при любом регистре имени (решение 07.12):
+      // 503 с NAMES_UNCHECKED_TEXT, без записи о запрете. names=[] — успешный путь. Без ключа (только вымышленные
+      // рассказы, TITRY_RELEASE_REAL_DATA) — как раньше.
+      if (!g.localOnly && (g.unknown || 'names' in g)) {
+        if (!Array.isArray(g.names)) {
+          if (!g.unknown) logError('check', { code: 'no_names' });
+          return { status: 503, body: { ...NAMES_UNCHECKED, code: g.code || 'no_names' } };
+        }
+        const named = validateSafeEpisode(ep, story, { names: g.names });
+        if (!named.ok) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
+      }
       const stopped = () => gate.status(SCOPE, story).kind !== null;
       const modelStop = () => fromGate(gate.status(SCOPE, story));
       const id = `${ep.date}-${safeName(body.participant, 'p')}-${crypto.randomBytes(3).toString('hex')}`;

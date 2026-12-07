@@ -60,7 +60,7 @@ test('бот: неполные ответы и max_tokens+true — render и sen
       const chat = { id: 776600, type: 'private' };
       await bot.handleUpdate({ message: { chat, text: STORY } });
       assert.ok(!sent.some((m) => m.extra?.reply_markup?.inline_keyboard?.some((row) => row.some((b) => /^play:/.test(b.callback_data)))), `${name}: нет кнопки ролика`);
-      await bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat } } });
+      await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat } } });
       assert.equal(renders, 0, name);
       assert.equal(videos, 0, name);
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
@@ -91,7 +91,9 @@ test('/api/render: неполный ответ проверки — повтор
     try {
       const res = await fetch(`http://127.0.0.1:${server.address().port}/api/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode: example.episode, story: example.story }) });
       if (name === 'max_tokens + true') { assert.equal(res.status, 422, name); assert.equal(renders, 0, name); assert.equal(calls, 1, name); }
-      else { assert.equal(res.status, 200, name); assert.equal(renders, 1, name); assert.equal(calls, name === 'контроль' ? 1 : 2, name); }
+      else if (name === 'контроль') { assert.equal(res.status, 200, name); assert.equal(renders, 1, name); assert.equal(calls, 1, name); }
+      // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
+      else { assert.equal(res.status, 503, name); assert.equal(renders, 0, name); assert.equal(calls, 2, name); }
     } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
   }
 });

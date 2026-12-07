@@ -285,3 +285,17 @@ test('монтажная: одиночный 500, затем повторный 
   assert.equal(u.el('title').value, ex.episode.title);
   assert.equal(u.el('draftNote').textContent, 'Загружен вымышленный пример из прототипа.');
 });
+
+test('монтажная: 503 без списка имён — текст виден под кнопкой рендера', async () => {
+  const { NAMES_UNCHECKED_TEXT } = await import('../server/safety.js');
+  const u = studio(async (p) => {
+    if (p === '/api/config') return { provider: 'claude', model: 'm' };
+    if (p === '/api/draft') return okDraft();
+    if (p === '/api/render') return { status: 503, body: { unknown: true, error: NAMES_UNCHECKED_TEXT, code: 'no_names' } };
+    return {};
+  });
+  await u.draft(ex.story);
+  await u.click('renderBtn');
+  assert.equal(u.el('renderNote').textContent, NAMES_UNCHECKED_TEXT);
+  assert.equal(u.el('result').hidden, true, 'ролика нет');
+});

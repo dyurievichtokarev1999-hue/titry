@@ -50,7 +50,7 @@ function bot({ check = () => false, hasKey, transcribe, render, draft = modelLik
     say: (text) => b.handleUpdate({ message: { chat, text } }),
     voice: (extra = {}) => b.handleUpdate({ message: { chat, voice: { file_id: 'f', duration: 3 }, ...extra } }),
     photo: (caption) => b.handleUpdate({ message: { chat, photo: [{ file_id: 'p' }], caption } }),
-    play: () => b.handleUpdate({ callback_query: { id: 'q', data: `play:${s().draftId}`, message: { chat } } }),
+    play: () => b.handleUpdate({ callback_query: { id: 'q', data: `play:${s().draftToken}`, message: { chat } } }),
   };
 }
 
@@ -328,7 +328,7 @@ test('предел ожидания истёк при concern, затем про
     render: async (e, o) => { renders++; await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: SAFE } });
-  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   await waitFor(() => renders === 1);
   const q = b.handleUpdate({ message: { chat, text: 'Хочу его ударить' } });
   r.resolve(); await p;
@@ -386,7 +386,7 @@ test('п. 1: concern в подписи держит «неизвестно» д�
     render: async (e, o) => { await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: SAFE } });
-  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   await tick(); await tick();
   b.handleUpdate({ message: { chat, voice: { file_id: 'f', duration: 3 }, caption: 'Я злюсь на брата и хочу его ударить.' } });
   await tick();
@@ -450,7 +450,7 @@ test('п. 3: второй текст прямо перед истечением 
     render: async (e, o) => { await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: SAFE } });
-  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   await tick(); await tick();
   b.handleUpdate({ message: { chat, text: 'Пила чай с соседкой' } }); // проверка зависла: бюджет 150 мс
   r.resolve();
@@ -474,7 +474,7 @@ test('п. 3: жёсткий предел исчерпан, локально чи
       render: async (e, o) => { await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
     });
     await b.handleUpdate({ message: { chat, text: SAFE } });
-    const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+    const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
     await tick(); await tick();
     b.handleUpdate({ message: { chat, text } });
     r.resolve(); await p;
@@ -550,7 +550,7 @@ test('п. 3: «неизвестно» по пределу, проверка conc
     render: async (e, o) => { await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: SAFE } });
-  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   await tick(); await tick();
   const q = b.handleUpdate({ message: { chat, text: 'Я злюсь на брата и хочу его ударить.' } });
   r.resolve(); await p;
@@ -570,7 +570,7 @@ test('п. 1 и п. 3: распознавание дольше бюджета п�
     render: async (e, o) => { await r.promise; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: SAFE } });
-  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const p = b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   await tick(); await tick();
   const v = b.handleUpdate({ message: { chat, voice: { file_id: 'f', duration: 3 }, caption: 'Я злюсь на брата и хочу его ударить.' } });
   r.resolve();
@@ -582,7 +582,7 @@ test('п. 1 и п. 3: распознавание дольше бюджета п�
   assert.equal(video, 0, 'concern в окне — ролик с призывом удержан');
   assert.ok(sent.some((x) => String(x).startsWith('Ролик не отправлен')), 'удержание, а не отмена');
   assert.ok(!sent.includes(tryLaterMessage()));
-  await b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
+  await b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftToken}`, message: { chat } } });
   assert.equal(video, 1, 'повторный ▶ — ролик (без призыва)');
 });
 

@@ -173,7 +173,7 @@ function setup({ admission = null, draft } = {}) {
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   const asks = () => sent.filter((m) => m.text === 'Как покажем день?\nСобытия останутся твоими. Изменится подача.');
   const buttons = () => asks().at(-1).extra.reply_markup.inline_keyboard.flat();
-  const play = () => press(`play:${bot.sessions.get(chat.id).draftId}`);
+  const play = () => press(`play:${bot.sessions.get(chat.id).draftToken}`);
   return { bot, sent, logs, drafts, renders, say, press, play, asks, buttons };
 }
 const STORY = CASES[0].story;
@@ -443,7 +443,7 @@ test('бот: тревожное сообщение во время сборки
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
   await press(`genre:comedy:${bot.sessions.get(chat.id).genreAsk.token}`);
-  const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
+  const playing = press(`play:${bot.sessions.get(chat.id).draftToken}`);
   while (!release) await new Promise((r) => setImmediate(r));
   assert.equal(renders[0].cta, true);
   await say('и хватит'); // тревожное продолжение во время сборки
@@ -454,7 +454,7 @@ test('бот: тревожное сообщение во время сборки
   assert.ok(sent.some((t) => HELP.test(t)), 'блок помощи');
   assert.ok(!sent.some((t) => /не получилось/i.test(t)), 'без «не получилось»');
   assert.equal(sent.filter((t) => t.startsWith('Ролик не отправлен')).length, 1);
-  await press(`play:${bot.sessions.get(chat.id).draftId}`);
+  await press(`play:${bot.sessions.get(chat.id).draftToken}`);
   assert.equal(renders.length, 2);
   assert.equal(renders[1].cta, false, 'повторный ▶ — без призыва');
   assert.notEqual(renders[1].genre, 'Комедия дня', 'и без жанровой подписи');
@@ -482,14 +482,14 @@ test('бот: тревога во время сборки при сбое про
   const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
   await press(`genre:trailer:${bot.sessions.get(chat.id).genreAsk.token}`);
-  const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
+  const playing = press(`play:${bot.sessions.get(chat.id).draftToken}`);
   while (!release) await new Promise((r) => setImmediate(r));
   await say('и хватит');
   release();
   await playing;
   assert.equal(videos, 0);
   assert.ok(!sent.some((t) => t.startsWith('Ролик не отправлен')), 'при «неизвестно» — прежний ответ, без второй реплики');
-  await press(`play:${bot.sessions.get(chat.id).draftId}`);
+  await press(`play:${bot.sessions.get(chat.id).draftToken}`);
   assert.equal(renders.at(-1).cta, false, 'повторный ▶ — без призыва');
 });
 
@@ -518,7 +518,7 @@ for (const helpFails of [false, true]) {
     const press = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
     await say('Утром я пила чай. Днём я мыла посуду. Отравлюсь шавермой.');
     await press(`genre:comedy:${bot.sessions.get(chat.id).genreAsk.token}`);
-    const playing = press(`play:${bot.sessions.get(chat.id).draftId}`);
+    const playing = press(`play:${bot.sessions.get(chat.id).draftToken}`);
     while (!release) await new Promise((r) => setImmediate(r));
     const msg = say('и хватит');
     release();

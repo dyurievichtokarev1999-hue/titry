@@ -13,7 +13,7 @@ try { version = JSON.parse(fs.readFileSync(new URL('../package.json', import.met
 const listed = (values) => new Map(values.map((v) => [v, v]));
 const KNOWN_CODES = listed([
   // свои коды приложения
-  'safety', 'timeout', 'browser', 'tmp_cleanup_pending', 'empty', 'stt_off', 'too_long', 'refusal',
+  'safety', 'no_names', 'timeout', 'browser', 'tmp_cleanup_pending', 'empty', 'stt_off', 'too_long', 'refusal',
   'max_tokens', 'bad_json', 'bad_response', 'incomplete_response', 'ffmpeg', 'fonts', 'no_key',
   'ledger', 'ledger_missing', 'metrics_salt', 'help_config', 'message_too_long', 'render_timeout', 'model_busy', 'admission_config', 'consent_log_stuck',
   // файловая система и сеть Node

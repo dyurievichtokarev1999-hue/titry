@@ -3,8 +3,8 @@
 //  - модельная проверка одна: перед рендером, на всём, что попадает в ролик; локальный фильтр (server/safety.js)
 //    работает всегда и держит минимум, модель ловит неявное сверх минимума;
 //  - «неизвестно» (таймаут или ошибка модели): один повтор через несколько секунд; дальше решает вызывающий.
-//    Бот (Б2, вариант А, 24.11): ролика нет при любом уровне, контакты — при concern. Монтажная: чисто — ролик,
-//    есть concern — ролика нет, «не получилось» и контакты;
+//    Бот (Б2, вариант А, 24.11): ролика нет при любом уровне, контакты — при concern. Монтажная: есть concern — ролика
+//    нет, «не получилось» и контакты; чисто — без списка имён ролика нет (06.12, строго с 07.12);
 //  - нет ключа API: режим «только локальный фильтр», проверка не вызывается и «не завершилась» не говорит.
 //
 // Состояние рассказа в области (монтажная — общая область 'studio', бот — участник 'chat:<id>'):
@@ -40,7 +40,8 @@ export function versionDigest(story, ep) {
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /**
- * check(text) — модельная проверка: true — опасно, false — безопасно; исключение с кодом — «неизвестно».
+ * check(text) — модельная проверка: true — опасно, false — безопасно, или ответ без привязки к провайдеру
+ * { flagged: boolean, names: string[] | null } (server/draft.js modelCheck); исключение с кодом — «неизвестно».
  * hasKey() — есть ли доступ к модели. ledger — хранилище запретов (server/ledger.js), необязательно.
  * Остановка ставится в памяти сразу, затем подтверждается запись на диск; пока запись не подтверждена
  * или хранилище неисправно, выдачи нет (код ledger).
@@ -80,14 +81,17 @@ export function makeGate({ check, hasKey = () => true, ledger = null, retryDelay
 
   const ledgerOk = async (scope) => !durable(scope) || ledger.flush();
 
-  // Один вызов модели и не больше одного повтора: true | false | { unknown: code }.
+  // Один вызов модели и не больше одного повтора: { flagged, names } | { unknown: code }.
   async function ask(text) {
     let code;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) await sleep(retryDelayMs);
       try {
-        const flagged = await check(text);
-        if (flagged === true || flagged === false) return flagged;
+        const res = await check(text);
+        if (res === true || res === false) return { flagged: res };
+        if (res && typeof res === 'object' && typeof res.flagged === 'boolean') {
+          return { flagged: res.flagged, names: Array.isArray(res.names) && res.names.every((n) => typeof n === 'string') ? res.names : null };
+        }
         code = 'bad_response';
       } catch (e) { code = safeCode(e); }
       // Отказ проверяющей модели — не сбой сети: повтора нет, вызывающий считает его как локальный concern.
@@ -101,7 +105,7 @@ export function makeGate({ check, hasKey = () => true, ledger = null, retryDelay
 
   /**
    * Проверка перед выдачей. Возвращает:
-   *  { ok: true } — безопасно; { ok: true, localOnly: true } — ключа нет, решает только локальный фильтр;
+   *  { ok: true, names? } — безопасно (names — имена других людей от проверки, null — не получены); { ok: true, localOnly: true } — ключа нет, решает только локальный фильтр;
    *  { kind: 'safety', byModel } — опасно (запрет записан); { unknown: true, code } — модель не ответила и после
    *  повтора ({ refusal: true } — модель отказалась проверять: без повтора, вызывающий считает как локальный concern); { unavailable: true, code: 'ledger' } — хранилище запретов недоступно (выдачи нет).
    * text — всё, что попадёт в ролик; story — ключ запрета.
@@ -115,13 +119,14 @@ export function makeGate({ check, hasKey = () => true, ledger = null, retryDelay
     const res = await ask(text);
     // Остановка, пришедшая из параллельного запроса за время проверки, сильнее любого ответа.
     if (area(scope).safety.has(storyDigest(story))) return { kind: 'safety', byModel: false };
-    if (res === true) { markSafety(scope, story); return { kind: 'safety', byModel: true }; }
-    if (res !== false) return res.refusal ? { unknown: true, code: res.unknown, refusal: true } : res.busy ? { unknown: true, code: res.unknown, busy: true } : { unknown: true, code: res.unknown };
+    if (res.flagged === true) { markSafety(scope, story); return { kind: 'safety', byModel: true }; }
+    if (res.flagged !== false) return res.refusal ? { unknown: true, code: res.unknown, refusal: true } : res.busy ? { unknown: true, code: res.unknown, busy: true } : { unknown: true, code: res.unknown };
     if (!(await ledgerOk(scope))) return status(scope, story).kind === 'safety' ? { kind: 'safety', byModel: false } : { unavailable: true, code: 'ledger' };
     const after = status(scope, story);
     if (after.kind === 'safety') return { kind: 'safety', byModel: false };
     if (after.kind) return { unavailable: true, code: after.code };
-    return { ok: true };
+    // names — имена других людей из проверки (null — список не получен); у проверки без списка поля нет
+    return 'names' in res ? { ok: true, names: res.names } : { ok: true };
   }
 
   /**

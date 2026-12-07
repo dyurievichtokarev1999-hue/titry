@@ -33,7 +33,7 @@ function setup({ voice, render } = {}) {
     say: (text) => bot.handleUpdate({ message: { chat, text } }),
     voice: (caption) => bot.handleUpdate({ message: { chat, voice: { file_id: 'f', duration: 5 }, ...(caption ? { caption } : {}) } }),
     note: () => bot.handleUpdate({ message: { chat, video_note: { file_id: 'v' } } }),
-    play: () => bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat } } }),
+    play: () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat } } }),
   };
 }
 

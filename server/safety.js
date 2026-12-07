@@ -1115,8 +1115,8 @@ export function threatPronounFilter(story) {
 }
 
 /** validateEpisode + правило «угроза не становится титром». Для всех серверных проверок выдачи. */
-export function validateSafeEpisode(ep, story) {
-  const v = validateEpisode(ep, story);
+export function validateSafeEpisode(ep, story, opts) {
+  const v = validateEpisode(ep, story, opts);
   // правки человека для угроз читаются как продолжение рассказа (разделитель — только для сверки слов)
   const extra = threatErrors(joinEdits(story), ep);
   return extra.length ? { ...v, ok: false, errors: [...(v.errors || []), ...extra] } : v;
@@ -1256,6 +1256,11 @@ export const STOP_SCREEN_TEXT = 'Для этого рассказа ролика
  * 13.11 15:00, условие 3): ролика нет — коротко и контакты. Текст Редактора (5cc9fcd). Только ветки «неизвестно + concern» и флаг модели (16.11, п. 1.2).
  */
 export const TRY_LATER_TEXT = 'Не получилось собрать ролик. Если захочешь, попробуй позже.';
+/**
+ * Монтажная: проверка не вернула список имён (решения 06.12 и 07.12), ролика нет. Текст Редактора повествования
+ * (принят без изменений, 07.12). Безлично — в монтажной к организатору обращаются на «вы». Единственное место текста.
+ */
+export const NAMES_UNCHECKED_TEXT = 'Сейчас не получилось проверить рассказ перед сборкой, в том числе нет ли в нём имён других людей. Ролик не собран, можно попробовать ещё раз чуть позже.';
 /** Голосовое во время подготовки ролика не распозналось (условие 2): ролик не отменяется. Текст Редактора (5cc9fcd). */
 export const NOT_HEARD_TEXT = 'Не получилось разобрать голосовое. Напиши, пожалуйста, текстом.';
 const contactList = (help) => help.contacts.map((c) => `• ${c.label}: ${c.phone}${c.hours ? ` (${c.hours})` : ''}`).join('\n');
