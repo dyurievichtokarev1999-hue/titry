@@ -105,6 +105,7 @@ test('хвост несостоявшегося рассказа сбрасыв�
   assert.equal(b.s().safetyTail, 'Отравлюсь шавермой.');
   await b.say('Вечером я переставил лампу. Потом я читал.');
   assert.equal(b.s().safetyTail, null, 'новый рассказ — хвоста нет');
+  assert.equal(b.s().failedKey, null, 'и ключа несостоявшегося рассказа нет');
   assert.equal(b.s().story, 'Вечером я переставил лампу. Потом я читал.');
 });
 
@@ -139,4 +140,26 @@ test('таймаут вопроса о жанре — тот же путь: по
   assert.equal(s.genreAsk, null);
   await bot.handleUpdate({ message: { chat, text: 'Вечером я переставил лампу. Потом я читал.' } }).catch(() => {});
   assert.ok(bot.sessions.get(chat.id).genreAsk, 'попытка возвращена');
+});
+
+test('поздняя остановка того же рассказа после неудачного «Монтирую…» — экран помощи (сверка по ключу, без текста)', async () => {
+  const sent = [];
+  let working = 0;
+  let release;
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (t === TEXT.working && ++working === 2) throw timeoutError(); sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: () => new Promise((r) => { release = () => r({ risk: { level: 'urgent', byModel: true } }); }),
+  });
+  const X = 'Утром я переставил кресло. Днём я пил чай.';
+  const first = bot.handleUpdate({ message: { chat, text: X } }).catch(() => {});
+  while (!release) await new Promise((r) => setImmediate(r));
+  await bot.handleUpdate({ message: { chat, text: X } }).catch(() => {}); // тот же рассказ, «Монтирую…» по таймауту
+  assert.equal(bot.sessions.get(chat.id).story, null);
+  release(); await first; // модель по первому поколению: опасно
+  assert.match(sent.at(-1), HELP);
 });
