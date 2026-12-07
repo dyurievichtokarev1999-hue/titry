@@ -39,7 +39,7 @@ function setup({ prior = () => false, second = () => false, render, transcribe, 
   const say = (text) => bot.handleUpdate({ message: { chat: c, text } });
   const voice = (duration = 3) => bot.handleUpdate({ message: { chat: c, voice: { file_id: 'f', duration } } });
   const photo = (caption) => bot.handleUpdate({ message: { chat: c, photo: [{ file_id: 'p' }], caption } });
-  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat: c } } });
+  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(c.id)?.draftToken}`, message: { chat: c } } });
   return Object.assign(h, { bot, sent, events, counters, say, voice, photo, play });
 }
 
@@ -334,7 +334,7 @@ test('отмена прежней доставки (concern + «неизвест
   assert.equal(b.counters.video, 0);
   fail = false;
   await b.say(ex.story);
-  p = b.bot.handleUpdate({ callback_query: { id: 'q', data: 'play:2', message: { chat } } });
+  p = b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.bot.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
   await p;
   assert.equal(b.counters.video, 1, 'новая доставка — ролик уходит');
   const r = deferred();

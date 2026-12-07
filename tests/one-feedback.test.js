@@ -36,13 +36,13 @@ function setup({ cancelFirst = false, sendGate, failFeedback = 0 } = {}) {
   const keys = (extra) => Object.fromEntries(extra.reply_markup.inline_keyboard[0].map((k) => [k.callback_data.split(':')[1], k.callback_data]));
   const video = async () => {
     await say(ex.story);
-    await click(`play:${bot.sessions.get(chat.id).draftId}`);
+    await click(`play:${bot.sessions.get(chat.id).draftToken}`);
     return keys(offered.at(-1));
   };
   // Начать доставку, не дожидаясь её конца: кнопки — как только запрос ушёл.
   const startVideo = async () => {
     await say(ex.story);
-    const done = click(`play:${bot.sessions.get(chat.id).draftId}`);
+    const done = click(`play:${bot.sessions.get(chat.id).draftToken}`);
     for (let i = 0; i < 200 && offered.length === 0; i++) await new Promise((r) => setImmediate(r));
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); // ready() отработал
     return { k: keys(offered.at(-1)), done };
@@ -159,7 +159,7 @@ test('ответ Telegram на отправку потерялся, отклик
   const click = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   const keys = () => Object.fromEntries(offered.at(-1).reply_markup.inline_keyboard[0].map((k) => [k.callback_data.split(':')[1], k.callback_data]));
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  await click(`play:${bot.sessions.get(chat.id).draftId}`);
+  await click(`play:${bot.sessions.get(chat.id).draftToken}`);
   assert.equal(log.filter((r) => r.e === 'render').length, 0, 'подтверждения нет — render пока нет');
   const k = keys();
   await click(k.fit); await click(k.heavier);
@@ -169,7 +169,7 @@ test('ответ Telegram на отправку потерялся, отклик
   assert.equal(sent.at(-1).text, helpMessage('concern'), 'блок помощи');
   lose = false; // подтверждённая отправка, затем отклик — render один
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  await click(`play:${bot.sessions.get(chat.id).draftId}`);
+  await click(`play:${bot.sessions.get(chat.id).draftToken}`);
   const k2 = keys();
   await click(k2.miss);
   const id2 = k2.miss.split(':')[3];
@@ -202,7 +202,7 @@ test('сбой записи render при отклике — отклик не �
   const chat = { id: 94003, type: 'private' };
   const click = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  await click(`play:${bot.sessions.get(chat.id).draftId}`);
+  await click(`play:${bot.sessions.get(chat.id).draftToken}`);
   const heavier = offered.at(-1).reply_markup.inline_keyboard[0].find((x) => x.callback_data.startsWith('fb:heavier')).callback_data;
   await click(heavier);
   assert.deepEqual(log, [], 'render не записался — и отклика нет');
@@ -223,7 +223,7 @@ function constBot(chatId, videoIds) {
     render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }) });
   const chat = { id: chatId, type: 'private' };
   const click = (data) => bot.handleUpdate({ callback_query: { id: 'q', data, message: { chat } } });
-  const play = async () => { await bot.handleUpdate({ message: { chat, text: ex.story } }); await click(`play:${bot.sessions.get(chat.id).draftId}`); return offered.at(-1).reply_markup.inline_keyboard[0][0].callback_data; };
+  const play = async () => { await bot.handleUpdate({ message: { chat, text: ex.story } }); await click(`play:${bot.sessions.get(chat.id).draftToken}`); return offered.at(-1).reply_markup.inline_keyboard[0][0].callback_data; };
   const pairs = (video) => log.filter((r) => r.video === video).map((r) => r.e);
   const lastKeys = () => offered.at(-1).reply_markup.inline_keyboard[0].map((k) => k.callback_data);
   return { bot, chat, log, click, play, pairs, lastKeys };

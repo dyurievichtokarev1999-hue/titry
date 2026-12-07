@@ -59,7 +59,7 @@ function setup(behave = {}, extra = {}) {
   });
   const chat = (id) => ({ id, type: 'private' });
   const say = (id, text) => bot.handleUpdate({ message: { chat: chat(id), text } });
-  const play = (id) => bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat: chat(id) } } });
+  const play = (id) => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat(id).id)?.draftToken}`, message: { chat: chat(id) } } });
   const textsTo = (id) => sent.filter((m) => m.c === id).map((m) => m.text);
   return { bot, sent, videos, events, log, say, play, textsTo };
 }

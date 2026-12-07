@@ -107,7 +107,7 @@ test('бот: safety переживает перезапуск и /delete (хр�
       render: async (e, o) => { c.render++; return { seconds: 1, duration: 24, outPath: o.outPath }; },
     });
     const say = (text, who = chat) => bot.handleUpdate({ message: { chat: who, text } });
-    const playAll = async (who = chat) => { for (let n = 0; n <= 3; n++) await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${n}`, message: { chat: who } } }); };
+    const playAll = async (who = chat) => { await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(who.id)?.draftToken}`, message: { chat: who } } }); };
     return { ledger, sent, c, say, playAll };
   }
   try {
@@ -148,7 +148,7 @@ test('бот: опасный черновик после /delete всё равн
       render: async (e, o) => { c.render++; return { seconds: 1, duration: 24, outPath: o.outPath }; },
     });
     const say = (text, who = chat) => bot.handleUpdate({ message: { chat: who, text } });
-    const playAll = async (who = chat) => { for (let n = 0; n <= 3; n++) await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${n}`, message: { chat: who } } }); };
+    const playAll = async (who = chat) => { await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(who.id)?.draftToken}`, message: { chat: who } } }); };
     return { ledger, sent, c, say, playAll };
   }
   try {

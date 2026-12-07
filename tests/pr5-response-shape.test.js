@@ -64,7 +64,7 @@ test('бот: каждая неверная форма — без кнопки, 
       const chat = { id: 775500, type: 'private' };
       await bot.handleUpdate({ message: { chat, text: STORY } });
       assert.ok(!sent.some((m) => m.extra?.reply_markup), `${name}: кнопок нет`);
-      await bot.handleUpdate({ callback_query: { id: 'q', data: 'play:1', message: { chat } } });
+      await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id)?.draftToken}`, message: { chat } } });
       assert.equal(renders, 0, name);
       assert.equal(videos, 0, name);
       assert.ok(!sent.some((m) => /^Ролик задерживается/.test(m.text)), `${name}: «проверка недоступна» больше нет`);
