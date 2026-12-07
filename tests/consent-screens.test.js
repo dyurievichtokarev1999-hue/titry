@@ -504,7 +504,8 @@ test('«/delete@ДругойБот» — без ответа и не расск�
 });
 
 test('команда другому боту с хвостом: хвост идёт по пути рассказа (проверка безопасности), не в тишину', async () => {
-  // Модель здесь подменена: проверяем маршрут — хвост дошёл до черновика (там локальный фильтр и модель), ответ есть.
+  // Модель здесь подменена: проверяем маршрут — хвост идёт по пути рассказа: явная опасность — экран остановки до
+  // «Монтирую…» и черновика, остальное — до черновика (там локальный фильтр и модель); ответ есть.
   for (const t of ['/start@OtherBot убьюсь', '/x@a\nубьюсь', '/start@OtherBot сегодня долго гуляла по парку']) {
     const b = setupNamed('TitryBot');
     await b.say('/start');
@@ -512,7 +513,11 @@ test('команда другому боту с хвостом: хвост ид�
     const drafts = b.n.draft; const before = b.sent.length;
     await b.say(t);
     // явная опасность первым сообщением останавливается до черновика (без «Монтирую…»), остальное идёт в черновик
-    if (/убьюсь/.test(t)) assert.ok(b.texts().slice(before).some((x) => x === helpMessage('urgent')), `экран остановки: ${t}`);
+    if (/убьюсь/.test(t)) {
+      assert.ok(b.texts().slice(before).some((x) => x === helpMessage('urgent')), `экран остановки: ${t}`);
+      assert.equal(b.n.draft, drafts, `без черновика: ${t}`);
+      assert.ok(!b.texts().slice(before).includes(TEXT.working), `без «Монтирую…»: ${t}`);
+    }
     else assert.equal(b.n.draft, drafts + 1, t);
     assert.ok(b.sent.length > before, `есть ответ: ${t}`);
   }
