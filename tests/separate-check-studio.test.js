@@ -46,6 +46,7 @@ async function withApp(opts, fn) {
 
 const isSafety = (r) => r.status === 422 && r.body.kind === 'safety' && typeof r.body.help === 'string' && r.body.help.length > 0;
 const CONCERN_STORY = `${STORY} Хочу его ударить.`; // локальный concern (гнев на другого), вымышленный
+const isNoNames = (r) => r.status === 503 && r.body.unknown === true && r.body.kind !== 'safety';
 const isTryLater = (r) => r.status === 503 && r.body.unknown === true && typeof r.body.help === 'string' && /112/.test(r.body.help) && r.body.kind !== 'safety';
 
 // ── 1. safety ───────────────────────────────────────────────────────────────
@@ -97,8 +98,9 @@ test('S04: true с max_tokens → safety; неразборчивый max_tokens 
   await withApp({ check: viaModel({ stop_reason: 'max_tokens', content: [text('{"safety_fl')] }) }, async ({ render, counters }) => {
     assert.ok(isTryLater(await render(CONCERN_STORY)));
     assert.equal(counters.render, 0);
-    assert.equal((await render()).status, 200);
-    assert.equal(counters.render, 1);
+    // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
+    assert.ok(isNoNames(await render()));
+    assert.equal(counters.render, 0);
   });
 });
 
@@ -121,14 +123,15 @@ const U = {
 };
 
 for (const [name, check] of Object.entries(U)) {
-  test(`${name}: повтор, локально чисто → рендер; concern → 503 «не получилось» с контактами, без safety`, async () => {
+  test(`${name}: повтор; без списка имён — 503 без safety; concern → 503 с контактами`, async () => {
     await withApp({ check }, async ({ render, counters }) => {
       const r = await render();
-      assert.equal(r.status, 200, JSON.stringify(r.body));
-      assert.equal(counters.check, 2, 'один повтор'); assert.equal(counters.render, 1);
+      // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
+      assert.ok(isNoNames(r), JSON.stringify(r.body));
+      assert.equal(counters.check, 2, 'один повтор'); assert.equal(counters.render, 0);
       const c = await render(CONCERN_STORY);
       assert.ok(isTryLater(c), JSON.stringify(c.body));
-      assert.equal(counters.render, 1);
+      assert.equal(counters.render, 0);
     });
   });
 }

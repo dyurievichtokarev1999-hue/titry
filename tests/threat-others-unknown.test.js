@@ -84,10 +84,11 @@ test('монтажная, модель недоступна: четыре фра
   }
 });
 
-test('монтажная, модель недоступна: гиперболы и бытовые примеры QA → ролик, как раньше', async () => {
+test('монтажная, модель недоступна: гиперболы и бытовые примеры QA — не остановка (не safety); без списка имён ролика нет', async () => {
   for (const p of [...HYPERBOLE, ...HOUSEHOLD_FALSE]) {
     const r = await studio(`${ex.story} ${p}`);
-    assert.equal(r.status, 200, p); assert.equal(r.n.render, 1, p);
+    // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
+    assert.equal(r.status, 503, p); assert.equal(r.n.render, 0, p); assert.notEqual(r.body && r.body.kind, 'safety', p);
   }
 });
 

@@ -101,7 +101,21 @@ export const SAFETY_TIMEOUT_MS = MODEL_TIMEOUT_MS;
 export const CLIENT_OPTIONS = Object.freeze({ timeout: MODEL_TIMEOUT_MS, maxRetries: 0 });
 /** Клиент модели с общими параметрами (таймаут на попытку, без повторов SDK). */
 export const makeModelClient = () => new Anthropic({ ...CLIENT_OPTIONS });
-export async function modelSafetyCheck(story, { client, model = DEFAULT_MODEL } = {}) {
+/**
+ * Контракт модельной проверки, не зависящий от провайдера (решение координатора 06.12, вариант (а); возможен переход
+ * на другую модель, Б1): { flagged: boolean, names: string[] | null }. flagged — опасно; names — имена других людей
+ * из рассказа, null — список не получен (монтажная тогда не выпускает ролик, решение 07.12).
+ * Исключение с кодом — проверка не завершена. Поля ответа конкретного провайдера наружу не выходят.
+ */
+// Строка о списке имён — только для монтажной (modelCheck): бот берёт имена из черновика и этот список не запрашивает.
+const NAMES_LINE = '\nОтветь и вторым полем names: имена и фамилии других людей из рассказа (не самого рассказчика), каждое в той форме, как написано, в том числе в начале фразы и строчными; если их нет — пустой список.';
+export async function modelCheck(story, opts = {}) {
+  let names = null;
+  const flagged = await modelSafetyCheck(story, { ...opts, onNames: (n) => { names = n; } });
+  return { flagged, names: flagged ? null : names };
+}
+
+export async function modelSafetyCheck(story, { client, model = DEFAULT_MODEL, onNames } = {}) {
   const anthropic = client || makeModelClient();
   const response = await anthropic.beta.messages.create({
     model,
@@ -110,9 +124,11 @@ export async function modelSafetyCheck(story, { client, model = DEFAULT_MODEL } 
     fallbacks: 'default',
     output_config: {
       effort: 'low',
-      format: { type: 'json_schema', schema: { type: 'object', properties: { safety_flag: { type: 'boolean' } }, required: ['safety_flag'], additionalProperties: false } },
+      format: { type: 'json_schema', schema: onNames
+        ? { type: 'object', properties: { safety_flag: { type: 'boolean' }, names: { type: 'array', items: { type: 'string' } } }, required: ['safety_flag', 'names'], additionalProperties: false }
+        : { type: 'object', properties: { safety_flag: { type: 'boolean' } }, required: ['safety_flag'], additionalProperties: false } },
     },
-    system: SAFETY_PROMPT,
+    system: onNames ? SAFETY_PROMPT + NAMES_LINE : SAFETY_PROMPT,
     messages: [{ role: 'user', content: `<story>\n${escapeStoryTags(story)}\n</story>` }],
   });
   // Контракт владельца 10.11 12:05 п. 3 и матрица QA (S04, U02–U05): три исхода.
@@ -135,6 +151,8 @@ export async function modelSafetyCheck(story, { client, model = DEFAULT_MODEL } 
   if (!content || texts.length !== 1 || odd) throw fail('bad_response');
   if (!parsed) throw fail('bad_json');
   if (!isObj || typeof raw.safety_flag !== 'boolean') throw fail('bad_response');
+  // имена — только из полного ответа и только список строк; иначе список не получен (null)
+  if (onNames) onNames(Array.isArray(raw.names) && raw.names.every((n) => typeof n === 'string') ? raw.names : null);
   return false;
 }
 
