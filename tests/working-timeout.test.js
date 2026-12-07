@@ -3,11 +3,10 @@
 // Остановка по безопасности не ослабляется: продолжение проверяется по последней фразе. Только вымышленные рассказы.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBot } from './helpers/consent.js';
+import { createBot, passConsent } from './helpers/consent.js';
 import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
 import { TEXT, makeMetrics, createBot as realCreateBot } from '../server/bot.js';
-import { passConsent } from './helpers/consent.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -181,7 +180,10 @@ function rawBot(extra = {}) {
     send: async (c, text) => { if (failNext && text === TEXT.working) { failNext = false; throw timeoutError(); } },
     action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
   };
-  const bot = realCreateBot({ tg, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} }, ...extra });
+  const bot = realCreateBot({
+    tg, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }), ...extra,
+  });
   const press = (d) => bot.handleUpdate({ callback_query: { id: 'q', data: `${d}:${bot.sessions.get(chat.id).consent.cycle}`, message: { chat } } });
   return { bot, press, s: () => bot.sessions.get(chat.id) };
 }
@@ -213,13 +215,16 @@ test('условие 2: /delete, /start (подтверждения заново
   await b.bot.handleUpdate({ message: { chat, text: '/start' } });
   cleared(b, '/start');
   // «Нет» на шаге подтверждений: след вернули вручную после /start — стирает именно ветка отказа
-  b = await withTail();
-  await b.bot.handleUpdate({ message: { chat, text: '/start' } });
-  Object.assign(b.s(), { safetyTail: TAIL, failedKey: 'k' });
-  assert.equal(b.s().consent.step, 'age');
-  await b.press('cs:age:no');
-  assert.equal(b.s().consent.step, 'declined');
-  cleared(b, '«Нет»');
+  // «Нет» на каждом шаге подтверждений: след вернули вручную после /start — стирает именно ветка отказа
+  for (const path of [['cs:age:no'], ['cs:age:yes', 'cs:intro:next', 'cs:pd:no'], ['cs:age:yes', 'cs:intro:next', 'cs:pd:yes', 'cs:abroad:no']]) {
+    b = await withTail();
+    await b.bot.handleUpdate({ message: { chat, text: '/start' } });
+    for (const d of path.slice(0, -1)) await b.press(d);
+    Object.assign(b.s(), { safetyTail: TAIL, failedKey: 'k' });
+    await b.press(path.at(-1));
+    assert.equal(b.s().consent.step, 'declined', path.join(' → '));
+    cleared(b, `«Нет»: ${path.at(-1)}`);
+  }
   // во время доставки сброс рассказа откладывается, а след стирается сразу
   b = await withTail();
   b.s().delivering = 1;
@@ -228,7 +233,7 @@ test('условие 2: /delete, /start (подтверждения заново
   cleared(b, '/start во время доставки');
 });
 
-test('условие 3: хвоста нет в журнале ошибок, метриках и тексте ошибки', async () => {
+test('условие 3: хвоста нет в журнале ошибок (там же ошибка Telegram) и метриках', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-tail-'));
   const logs = [];
   const orig = console.error;
@@ -251,4 +256,12 @@ test('условие 3: хвоста нет в журнале ошибок, ме
     console.error = orig;
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('след рассказа без точек — не длиннее 12 слов', async () => {
+  const b = setup({ fail: timeoutError });
+  const words = Array.from({ length: 30 }, (_, i) => `слово${i}`);
+  await b.say(`утром я пила чай ${words.join(' ')}`);
+  assert.equal(b.s().safetyTail.split(' ').length, 12);
+  assert.ok(b.s().safetyTail.endsWith('слово29'));
 });

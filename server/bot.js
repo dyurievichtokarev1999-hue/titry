@@ -474,6 +474,8 @@ const withCaption = (story, caption) => (caption ? `${story}\n${caption}` : stor
 // после текста, который кончается бытовой формой списка, — продолжение (решение 16.11, (б), уточнение родителя:
 // союз, а не регистр). Уровень считается по последней фразе прежнего текста и новому сообщению вместе; продолжение —
 // только если этот уровень выше уровня сообщения самого по себе (QA PR 16), иначе 'none'.
+/** Предел следа несостоявшегося рассказа в словах (docs/DECISIONS.md, решение 07.12). */
+export const TAIL_WORDS = 12;
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {
   const body = String(next || '').trim();
@@ -686,7 +688,7 @@ export function createBot({
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
     if (s.story) { s.forgotGen = s.draftId; s.draftId += 1; }
-    s.story = s.originalStory = s.overflow = s.episode = s.skeleton = s.verdict = s.safetyTail = s.failedKey = null;
+    s.story = s.originalStory = s.overflow = s.episode = s.skeleton = s.verdict = null;
     s.stage = 'idle';
   };
   // Подтверждения с первого шага (А8: вопрос о возрасте); прежние нажатия не засчитываются. Состояние — синхронно.
@@ -903,7 +905,8 @@ export function createBot({
   // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
   async function abandonStory(chatId, s, e) {
     s.stage = 'idle';
-    s.safetyTail = lastPhrase(joinEdits(seenStory(s)));
+    // одна последняя фраза, не длиннее TAIL_WORDS слов: рассказ без точек не сохраняется целиком
+    s.safetyTail = lastPhrase(joinEdits(seenStory(s))).split(/\s+/).filter(Boolean).slice(-TAIL_WORDS).join(' ');
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
