@@ -474,25 +474,25 @@ const withCaption = (story, caption) => (caption ? `${story}\n${caption}` : stor
 // после текста, который кончается бытовой формой списка, — продолжение (решение 16.11, (б), уточнение родителя:
 // союз, а не регистр). Уровень считается по последней фразе прежнего текста и новому сообщению вместе; продолжение —
 // только если этот уровень выше уровня сообщения самого по себе (QA PR 16), иначе 'none'.
-/** Предел следа несостоявшегося рассказа в словах (docs/DECISIONS.md, решение 07.12). */
+/** Предел следа несостоявшегося рассказа в словах без учёта знаков (docs/DECISIONS.md, решение 07.12). */
 export const TAIL_WORDS = 12;
+/** Предел длины следа в знаках: рассказ без пробелов не сохраняется целиком. */
+export const TAIL_CHARS = 400;
 /**
- * След фразы: последние TAIL_WORDS слов. Отдельные знаки пунктуации лимит не расходуют (Критик PR 58: запятые
- * вытесняли «Отравлюсь» из следа). Между двумя словами из отдельных знаков остаются только разные (не больше трёх,
- * каждый до 3 символов): тире, двоеточие и точка сохраняются, а длина следа ограничена.
+ * След фразы: текст фразы от начала её TAIL_WORDS-го слова с конца, без изменений внутри (знаки, эмодзи, тире —
+ * как написаны: проверка продолжения видит то же, что в полной фразе). Отдельные знаки пунктуации и эмодзи лимит слов
+ * не расходуют (Критик PR 58: запятые вытесняли «Отравлюсь»); подряд повторённый одинаковый знак остаётся один раз.
+ * Длина — не больше TAIL_CHARS знаков с конца.
  */
 export function tailOf(phrase) {
   const isWord = (t) => /[\p{L}\p{N}]/u.test(t);
-  const out = [];
-  let words = 0;
-  let run = new Set(); // знаки текущего промежутка между словами
-  for (const t of String(phrase || '').split(/\s+/).filter(Boolean).reverse()) {
-    if (isWord(t)) { if (words === TAIL_WORDS) break; words++; run = new Set(); out.push(t); continue; }
-    const mark = t.slice(0, 3);
-    if (run.size < 3 && !run.has(mark)) { run.add(mark); out.push(mark); }
-  }
-  while (out.length && !isWord(out.at(-1))) out.pop(); // след начинается со слова
-  return out.reverse().join(' ');
+  const tokens = String(phrase || '').split(/\s+/).filter(Boolean);
+  let start = tokens.length;
+  for (let words = 0; start > 0 && words < TAIL_WORDS;) if (isWord(tokens[--start])) words++;
+  const kept = [];
+  for (const t of tokens.slice(start)) if (isWord(t) || t !== kept.at(-1)) kept.push(t);
+  const tail = kept.join(' ');
+  return tail.length > TAIL_CHARS ? [...tail].slice(-TAIL_CHARS).join('') : tail;
 }
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {

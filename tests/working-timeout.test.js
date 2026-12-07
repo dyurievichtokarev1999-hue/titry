@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createBot, passConsent } from './helpers/consent.js';
 import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
-import { TEXT, makeMetrics, createBot as realCreateBot, tailOf } from '../server/bot.js';
+import { TEXT, makeMetrics, createBot as realCreateBot, tailOf, continuationLevel, TAIL_CHARS } from '../server/bot.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -303,12 +303,17 @@ test('Критик PR 58: то же после сбоя вопроса о жан
   assert.equal(renders, 0);
 });
 
-test('Критик PR 58: лимит 12 слов без учёта знаков пунктуации, разные знаки сохраняются, длина ограничена', () => {
+test('Критик PR 58: лимит 12 слов без учёта знаков и эмодзи, знаки как написаны, длина ограничена', () => {
   const words = Array.from({ length: 20 }, (_, i) => `слово${i}`);
   const tail = tailOf(`${words.join(' , ')} .`);
   assert.equal(tail.split(' ').filter((t) => /[\p{L}\p{N}]/u.test(t)).length, 12);
   assert.ok(tail.endsWith('слово19 .'));
   assert.ok(tail.startsWith('слово8 '), 'первые слова вытеснены словами, а не запятыми');
-  assert.equal(tailOf('утром — , : , , , , , шавермой'), 'утром — : , шавермой', 'разные знаки промежутка сохраняются, повторы — нет');
+  assert.equal(tailOf('утром — , : , , , , , шавермой'), 'утром — , : , шавермой', 'знаки как написаны, подряд одинаковые — один раз');
+  // знаки и эмодзи не обрезаются и не теряют конец фразы: проверка продолжения видит то же, что в полной фразе
+  for (const p of ['Отравлюсь шавермой 😂😂', 'Отравлюсь шавермой ) ) !!!, !', 'Отравлюсь шавермой ! ; : ,', 'Отравлюсь шавермой 🤦‍♂️ 👍🏻']) {
+    assert.equal(continuationLevel(tailOf(p), 'и таблетками'), continuationLevel(p, 'и таблетками'), p);
+  }
+  assert.ok(tailOf('а'.repeat(5000)).length <= TAIL_CHARS, 'рассказ без пробелов — не больше TAIL_CHARS знаков');
   assert.ok(tailOf(`Отравлюсь ${', '.repeat(5000)}шавермой.`).length < 40, 'длина ограничена');
 });
