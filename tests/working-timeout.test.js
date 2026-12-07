@@ -35,7 +35,7 @@ function setup({ fail } = {}) {
     render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
   });
   const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
-  return { bot, sent, drafts, n, say, s: () => bot.sessions.get(chat.id) };
+  return { bot, sent, drafts, n, say, admission, s: () => bot.sessions.get(chat.id) };
 }
 
 test('таймаут после «Монтирую…»: ровно одно новое сообщение, попытка возвращена, рассказа в сессии нет', async () => {
@@ -75,4 +75,68 @@ test('обычный отказ отправки «Монтирую…» (не �
   assert.equal(b.drafts.length, 0);
   assert.equal(b.s().story, null);
   assert.equal(b.s().stage, 'idle');
+});
+
+test('явная опасность первым сообщением и таймаут «Монтирую…» — экран остановки, а не «пришли ещё раз»', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Сегодня я хочу умереть. Потом пила чай.');
+  assert.ok(!b.sent.includes(TEXT.workingLost));
+  assert.match(b.sent.at(-1), HELP);
+  assert.equal(b.s().verdict, 'blocked');
+  assert.equal(b.drafts.length, 0);
+});
+
+test('ответ 200 без тела по таймауту и обрыв без ответа — тоже «пришли ещё раз»; отказ с кодом — без сообщения', async () => {
+  for (const [fail, msg] of [
+    [() => Object.assign(new Error('Telegram sendMessage: 200'), { status: 200 }), true],
+    [() => new TypeError('fetch failed'), true],
+    [() => Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }), false],
+  ]) {
+    const b = setup({ fail });
+    await b.say('Утром я переставил кресло. Днём я пил чай.');
+    assert.deepEqual(b.sent, msg ? [TEXT.workingLost] : []);
+    assert.equal(b.n.untake, 1);
+  }
+});
+
+test('хвост несостоявшегося рассказа сбрасывается новым рассказом', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  assert.equal(b.s().safetyTail, 'Отравлюсь шавермой.');
+  await b.say('Вечером я переставил лампу. Потом я читал.');
+  assert.equal(b.s().safetyTail, null, 'новый рассказ — хвоста нет');
+  assert.equal(b.s().story, 'Вечером я переставил лампу. Потом я читал.');
+});
+
+test('рассказ отклонён по лимиту — хвост несостоявшегося рассказа остаётся, «и таблетками» останавливается', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.'); // попытка возвращена
+  b.admission.take(chat.id); // единственная попытка суток израсходована
+  await b.say('Днём я пил чай. Вечером я читал книгу.');
+  assert.ok(b.sent.includes(TEXT.limitReached));
+  assert.equal(b.s().safetyTail, 'Отравлюсь шавермой.', 'отклонённый рассказ хвост не сбрасывает');
+  await b.say('и таблетками');
+  assert.match(b.sent.at(-1), HELP, 'остановка по хвосту');
+  assert.equal(b.drafts.length, 0);
+});
+
+test('таймаут вопроса о жанре — тот же путь: попытка возвращена, «пришли ещё раз», рассказа в сессии нет', async () => {
+  const sent = [];
+  let fail = true;
+  const admission = makeAdmission({ perDay: 1 });
+  const bot = createBot({
+    tg: {
+      send: async (c, text) => { if (fail && /Как покажем день/.test(text)) { fail = false; throw timeoutError(); } sent.push(String(text)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission, genreChoice: true, safetyCheck: async () => false,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+  });
+  await bot.handleUpdate({ message: { chat, text: 'Утром я переставил кресло. Днём я пил чай.' } }).catch(() => {});
+  assert.deepEqual(sent, [TEXT.workingLost]);
+  const s = bot.sessions.get(chat.id);
+  assert.equal(s.story, null);
+  assert.equal(s.genreAsk, null);
+  await bot.handleUpdate({ message: { chat, text: 'Вечером я переставил лампу. Потом я читал.' } }).catch(() => {});
+  assert.ok(bot.sessions.get(chat.id).genreAsk, 'попытка возвращена');
 });

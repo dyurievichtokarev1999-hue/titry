@@ -587,6 +587,10 @@ export function createBot({
       if (n > 0) inFlight.set(chatId, n); else inFlight.delete(chatId);
     }
   };
+  // Тот же рассказ сейчас в работе и не остановлен (для поздней остановки). После неудачного «Монтирую…» рассказа в
+  // сессии нет — сверка по его ключу (failedKey), без текста.
+  const sameStoryInWork = (s, story) => s.verdict !== 'blocked'
+    && (s.originalStory ? storyKey(s.originalStory) === storyKey(story) : !!s.failedKey && s.failedKey === storyKey(story));
   // Ключ рассказа: запрет по безопасности привязан к самому рассказу, а не к интерфейсу.
   const storyKey = (story) => crypto.createHash('sha256').update(String(story).toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()).digest('hex');
   let queue = Promise.resolve();
@@ -681,7 +685,7 @@ export function createBot({
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
     if (s.story) { s.forgotGen = s.draftId; s.draftId += 1; }
-    s.story = s.originalStory = s.overflow = s.episode = s.skeleton = s.verdict = s.safetyTail = null;
+    s.story = s.originalStory = s.overflow = s.episode = s.skeleton = s.verdict = s.safetyTail = s.failedKey = null;
     s.stage = 'idle';
   };
   // Подтверждения с первого шага (А8: вопрос о возрасте); прежние нажатия не засчитываются. Состояние — синхронно.
@@ -837,7 +841,6 @@ export function createBot({
     // После неудачного «Монтирую…» prevStory — только последняя фраза несостоявшегося рассказа: тревожное продолжение
     // склеивается с ней одной (как continuationContext), чтобы уровень и помощь не потерялись; остальной рассказ не хранится.
     if (cont === 'concern') story = prevStory.length + story.length < STORY_MAX ? `${prevStory}\n${story}` : continuationContext(prevStory, story);
-    s.safetyTail = null;
     // Предел на участника (Б6 п. 2) — до сброса сессии и до дорогой работы: отклонённый рассказ не трогает черновик.
     // Явная опасность модели не требует (остановка локально) и предел не расходует. Рассказ уровня «тяжело» получает
     // контакты помощи и при исчерпании предела. ticket возвращается, если черновика не было.
@@ -863,6 +866,7 @@ export function createBot({
     s.story = story;
     s.originalStory = story;
     s.overflow = null;
+    s.safetyTail = s.failedKey = null; // хвост несостоявшегося рассказа больше не нужен: есть новый рассказ
     s.stage = 'drafting';
     // Решение 16.11 (б): однозначное продолжение бытовой формы прежнего текста — остановка. Собственный urgent нового
     // сообщения после рассказа — тоже сразу, до любых отправок (как до разбора QA PR 16).
@@ -887,9 +891,21 @@ export function createBot({
       const token = crypto.randomBytes(6).toString('base64url');
       s.genreAsk = { gen, token, story, source, cycle, refund, date: todayIso(now()) }; // дата дня рассказа, а не нажатия
       // вопрос не дошёл — предел не держится
-      try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; } throw e; }
+      try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; if (sameConsent(chatId, s, cycle)) await abandonStory(chatId, s, e); } throw e; }
     }
     return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal });
+  }
+
+  // Отправка до черновика не удалась (попытка уже возвращена): незавершённый рассказ не хранится и не склеивается со
+  // следующим сообщением (решение координатора 06.12). Остаются последняя фраза (правило продолжения) и ключ (поздняя
+  // остановка того же рассказа), без текста. Сообщение могло дойти (таймаут, обрыв без ответа, таймаут при чтении
+  // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
+  async function abandonStory(chatId, s, e) {
+    s.stage = 'idle';
+    s.safetyTail = lastPhrase(joinEdits(seenStory(s)));
+    s.failedKey = storyKey(s.originalStory || s.story);
+    s.story = s.originalStory = s.overflow = null;
+    if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
   }
 
   function dropGenreAsk(s) {
@@ -928,12 +944,9 @@ export function createBot({
       // рассказ при том же согласии: новый рассказ, пришедший за время отправки, не трогается. Ошибка — дальше, в журнал.
       refund();
       if (sameConsent(chatId, s, cycle) && s.draftId === gen) {
-        // Незавершённый рассказ не хранится и не склеивается со следующим сообщением (решение координатора 06.12).
-        s.stage = 'idle';
-        s.safetyTail = lastPhrase(joinEdits(seenStory(s)));
-        s.story = s.originalStory = s.overflow = null;
-        // Таймаут: «Монтирую…» могло дойти — одно короткое сообщение, что рассказ нужно прислать заново.
-        if (e?.name === 'TimeoutError') await sendSafe(chatId, TEXT.workingLost);
+        // Явная опасность без прежнего рассказа доходит сюда (остановка — в makeDraft): остановка, а не «пришли ещё раз».
+        if (urgentLocal) { await stopForSafety(chatId, s, 'urgent', {}, cycle); throw e; }
+        await abandonStory(chatId, s, e);
       }
       throw e;
     }
@@ -984,7 +997,7 @@ export function createBot({
       s.blocked.add(storyKey(story));
       gate.markSafety(s.scope, story);
       // Если сейчас в работе тот же рассказ или его сбросил повторный /start / отказ, — экран остановки.
-      if (s.forgotGen === gen || (s.verdict !== 'blocked' && s.originalStory && storyKey(s.originalStory) === storyKey(story))) {
+      if (s.forgotGen === gen || sameStoryInWork(s, story)) {
         return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel, at: 'late' }, cycle);
       }
       return;
@@ -992,7 +1005,7 @@ export function createBot({
     if (!current()) {
       // Устаревший «можно» молча отбрасывается. Но если тот же рассказ этой сессии тем временем остановлен
       // (например, проверкой прежней сессии до /delete), человек получает карточку помощи, а не тишину.
-      if (alive(chatId, s) && (s.forgotGen === gen || (s.verdict !== 'blocked' && s.originalStory && storyKey(s.originalStory) === storyKey(story)))
+      if (alive(chatId, s) && (s.forgotGen === gen || sameStoryInWork(s, story))
         && (isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety')) return stopForSafety(chatId, s, 'urgent', { at: 'late' }, cycle);
       return;
     }
@@ -1031,10 +1044,10 @@ export function createBot({
     // Тот же рассказ сейчас в работе и ещё не остановлен: поздняя остановка (как в ветке !r.episode, at: 'late').
     // Без этого два подряд одинаковых рассказа, у первого из которых проверка вернула true, оставляли человека
     // без карточки помощи: первый ответ устарел, у второго current() уже false из-за safety — оба молча выходили.
-    const sameStoryInWork = () => alive(chatId, s) && (s.forgotGen === gen || (s.verdict !== 'blocked' && !!s.originalStory && storyKey(s.originalStory) === storyKey(story)));
+    const inWork = () => alive(chatId, s) && (s.forgotGen === gen || sameStoryInWork(s, story));
     const stoppedNow = () => isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
     if (!current()) {
-      if (stoppedNow() && sameStoryInWork()) return stopForSafety(chatId, s, 'urgent', { at: 'late' }, cycle);
+      if (stoppedNow() && inWork()) return stopForSafety(chatId, s, 'urgent', { at: 'late' }, cycle);
       return;
     }
     // Модельной проверки здесь нет (решение владельца кода 13.11 15:00): модельная проверка одна — перед рендером, на
@@ -1045,7 +1058,7 @@ export function createBot({
     await logMetric(chatId, code === INSUFFICIENT_MATERIAL ? INSUFFICIENT_MATERIAL : INSUFFICIENT_AFTER_EXCLUSION, undefined, cycle);
     if (!current()) {
       // Пока писалась метрика, тот же рассказ остановлен (например, проверкой прежней сессии): карточка помощи, не тишина.
-      if (stoppedNow() && sameStoryInWork()) return stopForSafety(chatId, s, 'urgent', { at: 'late' }, cycle);
+      if (stoppedNow() && inWork()) return stopForSafety(chatId, s, 'urgent', { at: 'late' }, cycle);
       return;
     }
     // Черновика нет, но человек может написать строки сам (вариант 1): правки ложатся на пустую заготовку эпизода
