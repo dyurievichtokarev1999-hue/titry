@@ -24,7 +24,7 @@ function setup({ storyCheck = () => false, msgCheck = () => false, render } = {}
     render: async (e, o) => { n.render++; if (render) await render(); return { seconds: 1, duration: 24, outPath: o.outPath }; } });
   const chat = { id: 77981, type: 'private' };
   const say = (text) => bot.handleUpdate({ message: { chat, text } });
-  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id).draftId}`, message: { chat } } });
+  const play = () => bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(chat.id).draftToken}`, message: { chat } } });
   return { sent, n, say, play, setCheck: (f) => { storyCheck = f; }, setMsg: (f) => { msgCheck = f; } };
 }
 

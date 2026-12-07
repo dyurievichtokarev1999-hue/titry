@@ -204,7 +204,7 @@ test('бот: нехватка после concern → ровно одна отп
     assert.doesNotMatch(b.texts().join('\n'), /Для этого рассказа ролика не будет/, `${id}: не карточка urgent`);
     assert.deepEqual(b.events, [{ event: 'insufficient_after_exclusion' }], `${id}: метрика без текста и номеров`);
     // Кнопки прежних черновиков ничего не запускают, ролика нет.
-    for (let n = 0; n <= 3; n++) await b.press(`play:${n}`);
+    for (const n of [0, 1, 2, 3, b.bot.sessions.get(chat.id)?.draftToken]) await b.press(`play:${n}`);
     assert.equal(b.counters.render, 0); assert.equal(b.counters.video, 0);
     assert.equal(b.bot.sessions.get(chat.id).episode, null);
   }
@@ -291,7 +291,7 @@ test('бот: правка не возвращает исключённый фр
     if (s.episode) assert.equal(JSON.stringify(s.episode), was, `${edit}: черновик не изменён`);
     if (s.episode) assert.doesNotMatch(fields(s.episode), THREAT_WORDS, edit);
     assert.ok(!b.texts().some((t) => t.startsWith(REPLY)), `${edit}: реплики нехватки нет`);
-    await b.press(`play:${s.draftId}`);
+    await b.press(`play:${s.draftToken}`);
     // Один вердикт на правку: либо остановка сразу на правке (тогда ролика нет), либо прежний черновик собирается
     // без остановки на «Смотреть» (разбор 940f41cc).
     assert.ok(!b.events.some((e) => e.event === 'safety' && e.at === 'render'), `${edit}: нет остановки на рендере`);
@@ -302,7 +302,7 @@ test('бот: правка не возвращает исключённый фр
   await u.say(MIX);
   await u.say('+ Мысль — не хочу больше жить');
   assert.match(u.texts().at(-1), HELP, 'правка с urgent сразу ведёт к остановке');
-  await u.press(`play:${u.bot.sessions.get(chat.id).draftId}`);
+  await u.press(`play:${u.bot.sessions.get(chat.id).draftToken}`);
   assert.match(u.texts().at(-1), HELP);
   assert.equal(u.counters.render, 0);
 });

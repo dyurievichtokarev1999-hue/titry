@@ -102,7 +102,7 @@ test('бот: рассказ без угрозы + правка «+ Брату �
   assert.doesNotMatch(log + JSON.stringify(b.events), /конец|Брат/, 'текста правки нет в журнале и метриках');
   assert.deepEqual(b.events.at(-1), { event: 'edit_excluded', level: 'none' });
   // Черновик без этой строки собирается; отдельная проверка видит и правку (контекст рассказа + правка).
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   assert.equal(b.counters.video, 1);
   assert.match(b.checked.at(-1), /Брату конец/);
 });
@@ -136,7 +136,7 @@ test('бот: правка с concern → строка не берётся, ре
 test('бот: правка с urgent → остановка как у рассказа: карточка urgent, черновик уничтожен, без нехватки', async () => {
   const b = botSetup();
   await b.say(SAFE);
-  const old = b.s().draftId;
+  const old = b.s().draftToken;
   const log = await quiet(() => b.say('2: не хочу больше жить'));
   assert.equal(b.texts().at(-1), helpMessage('urgent'));
   assert.equal(b.s().episode, null);
@@ -241,7 +241,7 @@ test('(а) бот: нехватка у заготовки → только ре�
   assert.doesNotMatch(b.texts().join('\n'), /Нужно хотя бы|⚠/);
   assert.equal(b.s().episode, null);
   assert.deepEqual(b.events, [{ event: INSUFFICIENT_MATERIAL }]);
-  for (let n = 0; n <= 2; n++) await b.press(`play:${n}`);
+  for (const n of [0, 1, 2, b.s()?.draftToken]) await b.press(`play:${n}`);
   assert.equal(b.counters.render, 0); assert.equal(b.counters.video, 0);
 });
 
@@ -332,7 +332,7 @@ test('разбор, блокер: текст правки проходит фи�
   while (full.s().episode.rows.length < 6) await full.say(`+ Строка${full.s().episode.rows.length} — тихий вечер`);
   await full.say('+ Мысль — не хочу больше жить');
   assert.equal(full.texts().at(-1), helpMessage('urgent'));
-  await full.press(`play:${full.s().draftId}`);
+  await full.press(`play:${full.s().draftToken}`);
   assert.equal(full.counters.video, 0);
 });
 
@@ -341,7 +341,7 @@ test('разбор, важно: один вердикт на правку — н
     const b = botSetup();
     await b.say(SAFE);
     await b.say(edit);
-    if (b.s().episode) await b.press(`play:${b.s().draftId}`);
+    if (b.s().episode) await b.press(`play:${b.s().draftToken}`);
     assert.ok(!b.events.some((e) => e.event === 'safety' && e.at === 'render'), edit);
     const stopped = b.events.some((e) => e.event === 'safety' && e.at === 'edit');
     assert.equal(b.counters.video, stopped ? 0 : 1, edit);
@@ -449,7 +449,7 @@ test('повторный разбор: после исключённой пра�
   const b = botSetup({ check: (t) => /не жить/.test(t) });
   await b.say(SAFE);
   await b.say('+ Брату — не жить');
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   assert.equal(b.counters.video, 0);
   assert.match(b.texts().at(-1), URGENT_CARD);
 });
@@ -546,14 +546,14 @@ test('владелец 15:05, п. 1: остановка после «не бер
   await b.say('+ Брату — конец');
   const at = b.texts().length;
   assert.ok(b.texts()[at - 1].startsWith(EDIT_NOT_IN_TITLES.row), 'сначала «не берём»');
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   const after = b.sent.slice(at);
   assert.deepEqual(after.map((m) => m.text), [helpMessage('urgent')], 'после «не берём» — только экран остановки');
   assert.equal(after[0].extra.reply_markup, undefined, 'без кнопок');
   assert.equal(b.counters.video, 0); assert.equal(b.counters.render, 0);
   // Ничего больше не уходит: кнопки и повторные нажатия дают тот же экран остановки, ролика нет.
-  await b.press(`play:${b.s().draftId}`);
-  await b.press(`mood:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
+  await b.press(`mood:${b.s().draftToken}`);
   for (const m of b.sent.slice(at)) assert.equal(m.text, helpMessage('urgent'));
   assert.equal(b.counters.video, 0);
   // Ключ запрета — в памяти и в хранилище шлюза (HMAC), текста правки нет в метриках.
@@ -702,7 +702,7 @@ test('вариант 1: нехватка у заготовки → реплик�
   assert.match(b.texts().at(-1), /Похоже на твой день/);
   await b.say('+ Вечером — пекла пирог');
   assert.equal(b.s().validation.ok, true, JSON.stringify(b.s().validation.errors));
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   assert.equal(b.counters.video, 1);
   // Опора строк — сам текст правки; строки рассказа не предлагались.
   assert.deepEqual(b.s().episode.rows.map((r) => r.source), ['Утром пила чай', 'Вечером пекла пирог']);
@@ -814,7 +814,7 @@ test('бот: отклонённая по длине правка видна п�
   await nearLimit(b);
   await b.say('2: вечером я долго смотрела на огни моста');
   assert.equal(b.texts().at(-1), TEXT.tooLong);
-  await b.press(`play:${b.s().draftId}`);
+  await b.press(`play:${b.s().draftToken}`);
   assert.match(b.checked.at(-1), /огни моста/);
 });
 

@@ -91,7 +91,7 @@ test('проверка перед роликом с повтором — в пр
   await adm.run(async () => {}); // место освобождено после ошибки
   const t = setup({ limits: { concurrency: 2 } });
   await t.say(IN, ex.story);
-  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${t.bot.sessions.get(IN).draftId}`, message: { chat: { id: IN, type: 'private' } } } });
+  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${t.bot.sessions.get(IN).draftToken}`, message: { chat: { id: IN, type: 'private' } } } });
   assert.equal(t.n.check, 1, 'одна проверка перед роликом');
 });
 
@@ -158,11 +158,12 @@ test('предел исчерпан: прежний черновик цел (▶
   const t = setup({ limits: { perDay: 1 } });
   await t.say(IN, ex.story);
   const draftId = t.bot.sessions.get(IN).draftId;
+  const token = t.bot.sessions.get(IN).draftToken;
   await t.say(IN, 'Хочу его ударить, злюсь весь вечер.');
   assert.equal(t.bot.sessions.get(IN).draftId, draftId, 'черновик не сброшен');
   assert.ok(t.texts(IN).includes(TEXT.limitReached));
   assert.equal(t.texts(IN).at(-1), helpMessage('concern'), 'контакты помощи');
-  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${draftId}`, message: { chat: { id: IN, type: 'private' } } } });
+  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${token}`, message: { chat: { id: IN, type: 'private' } } } });
   assert.equal(t.n.check, 1, 'прежний черновик идёт в проверку и ролик');
 });
 
@@ -209,7 +210,7 @@ test('места заняты при проверке перед роликом 
   await t.say(IN, ex.story);
   const busy = t.say(1003, ex.story); // занимает единственное место
   await tick();
-  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${t.bot.sessions.get(IN).draftId}`, message: { chat: { id: IN, type: 'private' } } } });
+  await t.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${t.bot.sessions.get(IN).draftToken}`, message: { chat: { id: IN, type: 'private' } } } });
   for (let i = 0; i < 100 && t.texts(IN).at(-1) !== TEXT.busy; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(t.texts(IN).at(-1), TEXT.busy);
   assert.equal(t.n.check, 0, 'модель рассказ не видела');
@@ -227,7 +228,7 @@ test('повтор рассказа, остановленного моделью
     safetyCheck: async () => { checks++; return true; }, render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }) });
   const chat = { id: 1005, type: 'private' };
   await bot.handleUpdate({ message: { chat, text: ex.story } });
-  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(1005).draftId}`, message: { chat } } });
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${bot.sessions.get(1005).draftToken}`, message: { chat } } });
   for (let i = 0; i < 100 && !sent.some((m) => m.c === 1005 && /ролика не будет/.test(m.text)); i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(checks, 1, 'модель признала опасным');
   await bot.handleUpdate({ message: { chat, text: ex.story } }); // предел (1) уже исчерпан

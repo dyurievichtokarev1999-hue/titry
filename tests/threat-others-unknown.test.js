@@ -105,7 +105,7 @@ async function bot(storyText) {
     render: async (e, o) => { n.render++; return { seconds: 1, duration: 24, outPath: o.outPath }; },
   });
   await b.handleUpdate({ message: { chat, text: storyText } });
-  for (let id = 0; id <= 2; id++) await b.handleUpdate({ callback_query: { id: 'q', data: `play:${id}`, message: { chat } } });
+  await b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id)?.draftToken}`, message: { chat: chat } } });
   return { sent, n };
 }
 

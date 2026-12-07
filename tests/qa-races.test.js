@@ -33,6 +33,8 @@ const keyboards = (tg) => tg.sent.filter((x) => x.extra && x.extra.reply_markup 
 // Нажать «Смотреть» со всеми номерами, которые могли быть у черновиков: ни один не должен сработать.
 async function pressEveryPlay(bot) {
   for (let n = 0; n <= 6; n++) await bot.handleUpdate(click(`play:${n}`));
+  // и токен последнего черновика в сессии (кнопки несут токен, а не номер)
+  await bot.handleUpdate(click(`play:${bot.sessions.get(chat.id)?.draftToken}`));
   await bot.handleUpdate(click('play'));
 }
 
