@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput, capitalWords } from '../engine/episode.js';
+import { MOODS, TRACKS, sanitizeEpisode, validateEpisode, episodeToText, cleanInput } from '../engine/episode.js';
 import { botMark, checkBotHandle } from '../engine/draw.js';
 import { makeDraft, hasClaudeCredentials, DEFAULT_MODEL, modelCheck, STORY_MAX, TOO_LONG_TEXT as TOO_LONG } from './draft.js';
 import { renderEpisode, ROOT, RENDER_TIMEOUT_MS, renderTimeoutFromEnv, withRenderTimeout } from './render.js';
@@ -163,7 +163,8 @@ const SCOPE = 'studio'; // монтажная — одна общая облас
 /**
  * Создать сервер монтажной. Параметры нужны для тестов:
  * render — функция рендера (по умолчанию настоящий renderEpisode), dataDir — папка данных,
- * safetyCheck — отдельная проверка (true — опасно, false — разрешение, исключение — проверка не завершена),
+ * safetyCheck — отдельная проверка: { flagged, names } как у modelCheck (голый true/false — только подставы в тестах, имена тогда
+ * не проверяются); исключение — проверка не завершена,
  * hasKey — есть ли доступ к модели (нет — режим «только локальный фильтр»), checkRetryMs — пауза перед повтором.
  */
 export function createApp({
@@ -266,7 +267,7 @@ export function createApp({
       // Ответ «можно» никогда не снимает остановку — ни повторный, ни пришедший позже из параллельного запроса.
       // Разрешение действует только для проверенной сейчас версии (рассказ + строки + пост + название/жанр).
       // Одна модельная проверка на всём, что попадёт в ролик. «Неизвестно» и после повтора: есть concern — ролика нет,
-      // короткий ответ и контакты; локально чисто — ниже проверка имён без списка (решение 06.12). Нет ключа — только
+      // короткий ответ и контакты; локально чисто — без списка имён ролика нет (ниже, решение 07.12). Нет ключа — только
       // локальный фильтр. Проверка (modelCheck) отдаёт { flagged, names }; голый true/false — только подставы в тестах,
       // без names проверка имён от модели не делается.
       const g = await gate.verify(SCOPE, story, ep, `${story}\n${episodeToText(ep)}`);
@@ -276,15 +277,16 @@ export function createApp({
         if (risk.level !== 'none' || g.refusal || gate.hasConcern(SCOPE, story)) return { status: 503, body: { ...TRY_LATER, code: g.code, help: helpContactList() } };
       } else if (!g.ok) return fromGate(g);
       // Имена от модельной проверки (решение 06.12, вариант (а)): ловят и имя в начале фразы, как в боте.
-      // Списка нет (модель не ответила или ответила без него) — подозрение на имя: любое заглавное слово рассказа
-      // в эпизоде; тогда ролика нет. Без ключа (только вымышленные рассказы, TITRY_RELEASE_REAL_DATA) — как раньше.
+      // Списка нет (модель не ответила или ответила без names) — ролика нет при любом регистре имени (решение 07.12):
+      // 503 с NAMES_UNCHECKED_TEXT, без записи о запрете. names=[] — успешный путь. Без ключа (только вымышленные
+      // рассказы, TITRY_RELEASE_REAL_DATA) — как раньше.
       if (!g.localOnly && (g.unknown || 'names' in g)) {
-        const named = validateSafeEpisode(ep, story, { names: Array.isArray(g.names) ? g.names : capitalWords(story) });
-        if (!named.ok) {
-          if (Array.isArray(g.names)) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
+        if (!Array.isArray(g.names)) {
           if (!g.unknown) logError('check', { code: 'no_names' });
           return { status: 503, body: { ...NAMES_UNCHECKED, code: g.code || 'no_names' } };
         }
+        const named = validateSafeEpisode(ep, story, { names: g.names });
+        if (!named.ok) return { status: 422, body: { error: 'Исправьте ошибки перед рендером.', validation: named } };
       }
       const stopped = () => gate.status(SCOPE, story).kind !== null;
       const modelStop = () => fromGate(gate.status(SCOPE, story));

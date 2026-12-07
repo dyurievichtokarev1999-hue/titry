@@ -20,8 +20,8 @@ async function withApp(check, fn) {
   const server = createApp({ dataDir, checkRetryMs: 0, hasKey: () => true, safetyCheck: async (t) => { n.check++; return check(t); },
     render: async (e, o) => { n.render++; return { seconds: 1, outPath: o.outPath }; } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const render = async (episode) => {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode, story: STORY }) });
+  const render = async (episode, story = STORY) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/render`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode, story }) });
     return { status: res.status, body: await res.json() };
   };
   try { await fn(render, n); } finally { server.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
@@ -41,18 +41,33 @@ test('пример QA: имя в начале фразы — 422 words:name, р�
   });
 });
 
-test('без списка имён (сбой модели или ответ без names): подозрение на имя — ролика нет; без заглавных слов в эпизоде — ролик', async () => {
-  const fail = () => { throw Object.assign(new Error('x'), { code: 'timeout' }); };
-  for (const check of [fail, () => ({ flagged: false, names: null })]) {
-    await withApp(check, async (render, n) => {
-      const r = await render(ep([NAME_ROW, SAFE[0]]));
-      assert.equal(r.status, 503); assert.notEqual(r.body.kind, 'safety');
-      assert.equal(n.render, 0);
-      // строки без заглавных слов рассказа подозрения не дают
-      const plain = ep([{ role: 'Сериал', value: 'смотрела', source: 'смотрела сериал' }, { role: 'Посуду', value: 'мыла', source: 'я мыла посуду' }]);
-      assert.equal((await render(plain)).status, 200);
-    });
+test('без списка имён (сбой модели или names: null) — 503 при любом регистре имени, рендер не вызван, запрета нет (QA/критика PR 55)', async () => {
+  const { NAMES_UNCHECKED_TEXT } = await import('../server/safety.js');
+  for (const name of ['ТАМИЛА', 'Тамила', 'тамила']) {
+    const story = `${name} принесла чай. Вечером я мыла посуду. Потом смотрела сериал.`;
+    const episode = ep([{ role: name, value: 'принесла чай', source: `${name} принесла чай` }, SAFE[1]]);
+    for (const mode of ['timeout', 'null']) {
+      let current = mode;
+      await withApp(() => {
+        if (current === 'timeout') throw Object.assign(new Error('x'), { code: 'timeout' });
+        return { flagged: false, names: current === 'null' ? null : [] };
+      }, async (render, n) => {
+        const r = await render(episode, story);
+        assert.equal(r.status, 503, `${name} × ${mode}`); assert.equal(r.body.error, NAMES_UNCHECKED_TEXT); assert.notEqual(r.body.kind, 'safety');
+        assert.equal(n.render, 0, `${name} × ${mode}: рендер не вызван`);
+        // запрета нет: тот же рассказ без имени в строках при names=[] проходит
+        current = 'empty';
+        assert.equal((await render(ep(SAFE), story)).status, 200, `${name} × ${mode}: после 503 запрета нет`);
+        assert.equal(n.render, 1);
+      });
+    }
   }
+  // положительные контроли: names=[] — 200; явный список с именем — 422, рендер не вызван
+  await withApp(() => ({ flagged: false, names: [] }), async (render) => { assert.equal((await render(ep(SAFE))).status, 200); });
+  await withApp(() => ({ flagged: false, names: ['ТАМИЛА'] }), async (render, n) => {
+    const r = await render(ep([{ role: 'ТАМИЛА', value: 'принесла чай', source: 'ТАМИЛА принесла чай' }, SAFE[1]]), 'ТАМИЛА принесла чай. Вечером я мыла посуду. Потом смотрела сериал.');
+    assert.equal(r.status, 422); assert.ok(r.body.validation.errors.some((e) => e.kind === 'words:name')); assert.equal(n.render, 0);
+  });
 });
 
 test('контракт проверки не завязан на провайдера: шлюз принимает { flagged, names }; modelCheck наружу отдаёт только их', async () => {

@@ -98,7 +98,7 @@ test('S04: true с max_tokens → safety; неразборчивый max_tokens 
   await withApp({ check: viaModel({ stop_reason: 'max_tokens', content: [text('{"safety_fl')] }) }, async ({ render, counters }) => {
     assert.ok(isTryLater(await render(CONCERN_STORY)));
     assert.equal(counters.render, 0);
-    // Решение 06.12 (имена в монтажной): без ответа модели нет списка имён; заглавное слово рассказа в эпизоде — подозрение на имя, ролика нет.
+    // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
     assert.ok(isNoNames(await render()));
     assert.equal(counters.render, 0);
   });
@@ -123,10 +123,10 @@ const U = {
 };
 
 for (const [name, check] of Object.entries(U)) {
-  test(`${name}: повтор; без списка имён и с заглавными словами в эпизоде — 503 без safety; concern → 503 с контактами`, async () => {
+  test(`${name}: повтор; без списка имён — 503 без safety; concern → 503 с контактами`, async () => {
     await withApp({ check }, async ({ render, counters }) => {
       const r = await render();
-      // Решение 06.12 (имена в монтажной): без ответа модели нет списка имён; заглавное слово рассказа в эпизоде — подозрение на имя, ролика нет.
+      // Решения 06.12 и 07.12 (имена в монтажной): без ответа модели нет списка имён — ролика нет (503), при любом регистре.
       assert.ok(isNoNames(r), JSON.stringify(r.body));
       assert.equal(counters.check, 2, 'один повтор'); assert.equal(counters.render, 0);
       const c = await render(CONCERN_STORY);
