@@ -511,7 +511,9 @@ test('команда другому боту с хвостом: хвост ид�
     for (const d of ['cs:intro:next', 'cs:pd:yes', 'cs:age:yes']) await b.press(d);
     const drafts = b.n.draft; const before = b.sent.length;
     await b.say(t);
-    assert.equal(b.n.draft, drafts + 1, t);
+    // явная опасность первым сообщением останавливается до черновика (без «Монтирую…»), остальное идёт в черновик
+    if (/убьюсь/.test(t)) assert.ok(b.texts().slice(before).some((x) => x === helpMessage('urgent')), `экран остановки: ${t}`);
+    else assert.equal(b.n.draft, drafts + 1, t);
     assert.ok(b.sent.length > before, `есть ответ: ${t}`);
   }
 });

@@ -858,7 +858,7 @@ export function createBot({
     s.stage = 'drafting';
     // Решение 16.11 (б): однозначное продолжение бытовой формы прежнего текста — остановка. Собственный urgent нового
     // сообщения после рассказа — тоже сразу, до любых отправок (как до разбора QA PR 16).
-    if (cont === 'urgent' || (prevStory && assessRisk(story).level === 'urgent')) return stopForSafety(chatId, s, 'urgent', { at: 'continuation' }, cycle);
+    if (cont === 'urgent' || assessRisk(story).level === 'urgent') return stopForSafety(chatId, s, 'urgent', { at: cont === 'urgent' || prevStory ? 'continuation' : 'story' }, cycle);
     const prior = gate.status(s.scope, story);
     if (isBlocked(s, story) || prior.kind === 'safety') {
       return stopForSafety(chatId, s, 'urgent', { at: 'repeat' }, cycle);
