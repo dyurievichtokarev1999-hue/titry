@@ -196,19 +196,36 @@ test('условие 1: хвост и хэш — только в памяти с
   assert.equal(b.bot.sessions.has(chat.id), false, 'сессия и хвост удалены по сроку сессии');
 });
 
-test('условие 2: /delete, «Нет» на согласии и отзыв согласия (/start) стирают хвост и хэш сразу', async () => {
-  for (const after of [['/delete'], ['/start'], ['/start', 'cs:intro:next', 'cs:pd:no']]) {
+test('условие 2: /delete, /start (подтверждения заново), «Нет» на согласии и /start во время доставки стирают хвост сразу', async () => {
+  const withTail = async () => {
     const b = rawBot();
     await passConsent(b.bot.handleUpdate, chat, { sessions: () => b.bot.sessions });
     await b.bot.handleUpdate({ message: { chat, text: TAIL_STORY } }).catch(() => {});
     assert.equal(b.s().safetyTail, TAIL);
-    for (const a of after) {
-      if (a.startsWith('/')) await b.bot.handleUpdate({ message: { chat, text: a } }).catch(() => {});
-      else await b.press(a);
-    }
-    const s = b.s();
-    assert.ok(!s || (s.safetyTail == null && s.failedKey == null), after.join(' → '));
-  }
+    assert.ok(b.s().failedKey);
+    return b;
+  };
+  const cleared = (b, what) => { const s = b.s(); assert.ok(!s || (s.safetyTail == null && s.failedKey == null), what); };
+  let b = await withTail();
+  await b.bot.handleUpdate({ message: { chat, text: '/delete' } });
+  cleared(b, '/delete');
+  b = await withTail();
+  await b.bot.handleUpdate({ message: { chat, text: '/start' } });
+  cleared(b, '/start');
+  // «Нет» на шаге подтверждений: след вернули вручную после /start — стирает именно ветка отказа
+  b = await withTail();
+  await b.bot.handleUpdate({ message: { chat, text: '/start' } });
+  Object.assign(b.s(), { safetyTail: TAIL, failedKey: 'k' });
+  assert.equal(b.s().consent.step, 'age');
+  await b.press('cs:age:no');
+  assert.equal(b.s().consent.step, 'declined');
+  cleared(b, '«Нет»');
+  // во время доставки сброс рассказа откладывается, а след стирается сразу
+  b = await withTail();
+  b.s().delivering = 1;
+  await b.bot.handleUpdate({ message: { chat, text: '/start' } });
+  assert.equal(b.s().forgetAfter, true, 'рассказ — после доставки');
+  cleared(b, '/start во время доставки');
 });
 
 test('условие 3: хвоста нет в журнале ошибок, метриках и тексте ошибки', async () => {
@@ -216,16 +233,17 @@ test('условие 3: хвоста нет в журнале ошибок, ме
   const logs = [];
   const orig = console.error;
   console.error = (...a) => { logs.push(a.map(String).join(' ')); };
-  let thrown;
   try {
     const metrics = makeMetrics(path.join(dir, 'm.jsonl'), 'test-salt-fictional-0001');
     const b = rawBot({ metrics });
     await passConsent(b.bot.handleUpdate, chat, { sessions: () => b.bot.sessions });
-    await b.bot.handleUpdate({ message: { chat, text: TAIL_STORY } }).catch((e) => { thrown = e; });
+    await b.bot.handleUpdate({ message: { chat, text: TAIL_STORY } });
     await b.bot.handleUpdate({ message: { chat, text: 'Вечером я переставил лампу. Потом я читал.' } }).catch(() => {});
     const files = await fs.readdir(dir);
     const disk = (await Promise.all(files.map((f) => fs.readFile(path.join(dir, f), 'utf8')))).join('\n');
-    for (const where of [logs.join('\n'), disk, String(thrown?.message ?? ''), String(thrown?.stack ?? '')]) {
+    assert.ok(logs.some((l) => l.includes('"stage":"update"')), 'ошибка отправки записана в журнал');
+    assert.ok(disk.length > 0, 'метрика второго рассказа записана');
+    for (const where of [logs.join('\n'), disk]) {
       assert.ok(!where.includes('шаверм'), 'нет фразы');
       assert.ok(!where.includes('Утром я пила'), 'нет рассказа');
     }

@@ -681,6 +681,7 @@ export function createBot({
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   const forgetStory = (s) => {
     dropGenreAsk(s);
+    s.safetyTail = s.failedKey = null; // след несостоявшегося рассказа доставке не нужен — стирается сразу (решение 07.12)
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
