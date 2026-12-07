@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import { createBot } from './helpers/consent.js';
 import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
-import { TEXT } from '../server/bot.js';
+import { TEXT, makeMetrics, createBot as realCreateBot } from '../server/bot.js';
+import { passConsent } from './helpers/consent.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { fakeModelClient } from './helpers/fake-model.js';
 
 const chat = { id: 77501, type: 'private' };
@@ -162,4 +166,71 @@ test('поздняя остановка того же рассказа посл�
   assert.equal(bot.sessions.get(chat.id).story, null);
   release(); await first; // модель по первому поколению: опасно
   assert.match(sent.at(-1), HELP);
+});
+
+// ── Решение координатора 07.12: что остаётся после неудачного «Монтирую…» (запись в docs/DECISIONS.md) ──
+// Последняя фраза и хэш рассказа — только в памяти сессии; исчезают вместе с ней; /delete, «Нет» и отзыв согласия
+// стирают их сразу; в журналах, метриках и ошибках их нет.
+
+const TAIL_STORY = 'Утром я пила чай. Отравлюсь шавермой.';
+const TAIL = 'Отравлюсь шавермой.';
+
+function rawBot(extra = {}) {
+  let failNext = true;
+  const tg = {
+    send: async (c, text) => { if (failNext && text === TEXT.working) { failNext = false; throw timeoutError(); } },
+    action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+  };
+  const bot = realCreateBot({ tg, safetyCheck: async () => false, metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} }, ...extra });
+  const press = (d) => bot.handleUpdate({ callback_query: { id: 'q', data: `${d}:${bot.sessions.get(chat.id).consent.cycle}`, message: { chat } } });
+  return { bot, press, s: () => bot.sessions.get(chat.id) };
+}
+
+test('условие 1: хвост и хэш — только в памяти сессии и исчезают вместе с ней по сроку', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say(TAIL_STORY);
+  assert.equal(b.s().safetyTail, TAIL);
+  assert.ok(b.s().failedKey);
+  b.s().touched = Date.now() - 4 * 60 * 60 * 1000;
+  b.bot.sweep();
+  assert.equal(b.bot.sessions.has(chat.id), false, 'сессия и хвост удалены по сроку сессии');
+});
+
+test('условие 2: /delete, «Нет» на согласии и отзыв согласия (/start) стирают хвост и хэш сразу', async () => {
+  for (const after of [['/delete'], ['/start'], ['/start', 'cs:intro:next', 'cs:pd:no']]) {
+    const b = rawBot();
+    await passConsent(b.bot.handleUpdate, chat, { sessions: () => b.bot.sessions });
+    await b.bot.handleUpdate({ message: { chat, text: TAIL_STORY } }).catch(() => {});
+    assert.equal(b.s().safetyTail, TAIL);
+    for (const a of after) {
+      if (a.startsWith('/')) await b.bot.handleUpdate({ message: { chat, text: a } }).catch(() => {});
+      else await b.press(a);
+    }
+    const s = b.s();
+    assert.ok(!s || (s.safetyTail == null && s.failedKey == null), after.join(' → '));
+  }
+});
+
+test('условие 3: хвоста нет в журнале ошибок, метриках и тексте ошибки', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'titry-tail-'));
+  const logs = [];
+  const orig = console.error;
+  console.error = (...a) => { logs.push(a.map(String).join(' ')); };
+  let thrown;
+  try {
+    const metrics = makeMetrics(path.join(dir, 'm.jsonl'), 'test-salt-fictional-0001');
+    const b = rawBot({ metrics });
+    await passConsent(b.bot.handleUpdate, chat, { sessions: () => b.bot.sessions });
+    await b.bot.handleUpdate({ message: { chat, text: TAIL_STORY } }).catch((e) => { thrown = e; });
+    await b.bot.handleUpdate({ message: { chat, text: 'Вечером я переставил лампу. Потом я читал.' } }).catch(() => {});
+    const files = await fs.readdir(dir);
+    const disk = (await Promise.all(files.map((f) => fs.readFile(path.join(dir, f), 'utf8')))).join('\n');
+    for (const where of [logs.join('\n'), disk, String(thrown?.message ?? ''), String(thrown?.stack ?? '')]) {
+      assert.ok(!where.includes('шаверм'), 'нет фразы');
+      assert.ok(!where.includes('Утром я пила'), 'нет рассказа');
+    }
+  } finally {
+    console.error = orig;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
