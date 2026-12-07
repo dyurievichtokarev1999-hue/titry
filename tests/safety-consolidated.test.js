@@ -580,7 +580,7 @@ test('п. 1 и п. 3: распознавание дольше бюджета п�
   // Доставку не отменил таймаут распознавания: нет «не получилось». Подпись уровня concern по решению координатора
   // 03.12 (PR 52) делает рассказ тяжёлым: ролик с призывом не уходит, повторный ▶ соберёт его без призыва.
   assert.equal(video, 0, 'concern в окне — ролик с призывом удержан');
-  assert.ok(sent.some((x) => String(x).startsWith('Отправка ролика на паузе')), 'удержание, а не отмена');
+  assert.ok(sent.some((x) => String(x).startsWith('Ролик не отправлен')), 'удержание, а не отмена');
   assert.ok(!sent.includes(tryLaterMessage()));
   await b.handleUpdate({ callback_query: { id: 'q', data: `play:${b.sessions.get(chat.id).draftId}`, message: { chat } } });
   assert.equal(video, 1, 'повторный ▶ — ролик (без призыва)');
