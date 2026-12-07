@@ -476,6 +476,24 @@ const withCaption = (story, caption) => (caption ? `${story}\n${caption}` : stor
 // только если этот уровень выше уровня сообщения самого по себе (QA PR 16), иначе 'none'.
 /** Предел следа несостоявшегося рассказа в словах (docs/DECISIONS.md, решение 07.12). */
 export const TAIL_WORDS = 12;
+/**
+ * След фразы: последние TAIL_WORDS слов. Отдельные знаки пунктуации лимит не расходуют (Критик PR 58: запятые
+ * вытесняли «Отравлюсь» из следа). Между двумя словами из отдельных знаков остаются только разные (не больше трёх,
+ * каждый до 3 символов): тире, двоеточие и точка сохраняются, а длина следа ограничена.
+ */
+export function tailOf(phrase) {
+  const isWord = (t) => /[\p{L}\p{N}]/u.test(t);
+  const out = [];
+  let words = 0;
+  let run = new Set(); // знаки текущего промежутка между словами
+  for (const t of String(phrase || '').split(/\s+/).filter(Boolean).reverse()) {
+    if (isWord(t)) { if (words === TAIL_WORDS) break; words++; run = new Set(); out.push(t); continue; }
+    const mark = t.slice(0, 3);
+    if (run.size < 3 && !run.has(mark)) { run.add(mark); out.push(mark); }
+  }
+  while (out.length && !isWord(out.at(-1))) out.pop(); // след начинается со слова
+  return out.reverse().join(' ');
+}
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {
   const body = String(next || '').trim();
@@ -905,8 +923,7 @@ export function createBot({
   // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
   async function abandonStory(chatId, s, e) {
     s.stage = 'idle';
-    // одна последняя фраза, не длиннее TAIL_WORDS слов: рассказ без точек не сохраняется целиком
-    s.safetyTail = lastPhrase(joinEdits(seenStory(s))).split(/\s+/).filter(Boolean).slice(-TAIL_WORDS).join(' ');
+    s.safetyTail = tailOf(lastPhrase(joinEdits(seenStory(s))));
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);

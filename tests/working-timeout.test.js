@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createBot, passConsent } from './helpers/consent.js';
 import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
-import { TEXT, makeMetrics, createBot as realCreateBot } from '../server/bot.js';
+import { TEXT, makeMetrics, createBot as realCreateBot, tailOf } from '../server/bot.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -264,4 +264,51 @@ test('след рассказа без точек — не длиннее 12 с�
   await b.say(`утром я пила чай ${words.join(' ')}`);
   assert.equal(b.s().safetyTail.split(' ').length, 12);
   assert.ok(b.s().safetyTail.endsWith('слово29'));
+});
+
+// ── Критик PR 58: разделители не вытесняют контекст остановки ──
+const COMMAS = 'Отравлюсь , , , , , , , , , , , , шавермой.';
+
+test('Критик PR 58: «Отравлюсь , , , … шавермой.» + «и таблетками» после сбоя «Монтирую…» — остановка, модели и рендера нет', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say(COMMAS);
+  assert.equal(b.s().safetyTail, 'Отравлюсь , шавермой.', 'знаки не вытеснили слово');
+  await b.say('и таблетками');
+  assert.match(b.sent.at(-1), HELP);
+  assert.equal(b.s().verdict, 'blocked');
+  assert.equal(b.drafts.length, 0, 'модель не вызвана (рендер без черновика невозможен)');
+});
+
+test('Критик PR 58: то же после сбоя вопроса о жанре', async () => {
+  const sent = [];
+  let fail = true;
+  let drafts = 0;
+  let renders = 0;
+  const bot = createBot({
+    tg: {
+      send: async (c, text) => { if (fail && /Как покажем день/.test(text)) { fail = false; throw timeoutError(); } sent.push(String(text)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    genreChoice: true, safetyCheck: async () => false,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: async () => { drafts++; throw new Error('модель не должна вызываться'); },
+    render: async () => { renders++; throw new Error('рендер не должен вызываться'); },
+  });
+  await bot.handleUpdate({ message: { chat, text: COMMAS } }).catch(() => {});
+  assert.deepEqual(sent, [TEXT.workingLost]);
+  await bot.handleUpdate({ message: { chat, text: 'и таблетками' } }).catch(() => {});
+  assert.match(sent.at(-1), HELP);
+  assert.equal(bot.sessions.get(chat.id).verdict, 'blocked');
+  assert.equal(drafts, 0);
+  assert.equal(renders, 0);
+});
+
+test('Критик PR 58: лимит 12 слов без учёта знаков пунктуации, разные знаки сохраняются, длина ограничена', () => {
+  const words = Array.from({ length: 20 }, (_, i) => `слово${i}`);
+  const tail = tailOf(`${words.join(' , ')} .`);
+  assert.equal(tail.split(' ').filter((t) => /[\p{L}\p{N}]/u.test(t)).length, 12);
+  assert.ok(tail.endsWith('слово19 .'));
+  assert.ok(tail.startsWith('слово8 '), 'первые слова вытеснены словами, а не запятыми');
+  assert.equal(tailOf('утром — , : , , , , , шавермой'), 'утром — : , шавермой', 'разные знаки промежутка сохраняются, повторы — нет');
+  assert.ok(tailOf(`Отравлюсь ${', '.repeat(5000)}шавермой.`).length < 40, 'длина ограничена');
 });
