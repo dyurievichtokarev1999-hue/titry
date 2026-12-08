@@ -479,14 +479,14 @@ export const TAIL_WORDS = 12;
 /** Предел длины следа в знаках: рассказ без пробелов не сохраняется целиком. */
 export const TAIL_CHARS = 400;
 /**
- * След фразы: текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
+ * Сжатие следа: текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
  * расходуют (Критик PR 58: запятые вытесняли «Отравлюсь»). Если след не длиннее TAIL_CHARS знаков — он как написан, и
  * проверка продолжения видит ровно то же, что в полной фразе. Длиннее — сжатие, при котором сохраняются слова, по 4
  * краевых знака каждой группы и разделители [.!?…;:,] из её середины по одному разу (QA и Критик PR 58, 08.12); то же для
  * цепочки элементов-знаков между словами, середина прилипает к хвосту без новых пробелов. Если и после этого длиннее —
  * последние TAIL_CHARS кодовых точек.
  */
-export function tailOf(phrase) {
+function squeezeTail(phrase) {
   const isWord = (t) => /[\p{L}\p{N}]/u.test(t);
   const tokens = String(phrase || '').split(/\s+/).filter(Boolean);
   let start = tokens.length;
@@ -510,6 +510,22 @@ export function tailOf(phrase) {
   out.push(...gapEdges(gap));
   const cps = [...out.join(' ')];
   return cps.length > TAIL_CHARS ? cps.slice(-TAIL_CHARS).join('') : cps.join('');
+}
+// Проверки следа: те же собственный уровень и та же остановка продолжений, что у полной фразы.
+// Продолжения — по одному на каждый вид правила (союз со способом, способ без союза, тревожный обрывок, обычная речь).
+const TAIL_PROBES = ['и таблетками', 'таблетками', 'и уснуть', 'а потом с крыши', 'с крыши', 'и пусть плачут', 'и всё'];
+const sameStop = (tail, phrase) => assessRisk(tail).level === assessRisk(phrase).level && TAIL_PROBES.every((x) => continuationLevel(tail, x) === continuationLevel(phrase, x));
+/**
+ * След фразы после сбоя «Монтирую…»: не больше TAIL_WORDS слов и TAIL_CHARS кодовых точек. Переписывание длинных групп
+ * знаков не знает всех правил фильтра (смайл «:)» в середине группы, Критик и ревью PR 58, 08.12), поэтому кандидат
+ * берётся, только если даёт тот же собственный уровень и ту же остановку продолжений, что полная фраза: сжатый след,
+ * затем только слова, затем последние TAIL_CHARS знаков. null — ни один не совпал; это возможно, только если у фразы
+ * собственный уровень не none, а тогда продолжение и по полной фразе не останавливается (continuationLevel).
+ */
+export function tailOf(phrase) {
+  const p = String(phrase || '');
+  const words = p.split(/\s+/).filter((t) => /[\p{L}\p{N}]/u.test(t)).slice(-TAIL_WORDS).join(' ');
+  return [squeezeTail(p), words, [...p].slice(-TAIL_CHARS).join('')].find((c) => [...c].length <= TAIL_CHARS && sameStop(c, p)) ?? null;
 }
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {

@@ -364,6 +364,24 @@ for (const count of [380, 381, 382, 390, 500]) {
   });
 }
 
+for (const phrase of [`Отравлюсь шавермой ${':) '.repeat(150)}`, `${','.repeat(450)} Отравлюсь шавермой :-):-):-):-)`]) {
+  test(`ревью PR 58 (08.12): смайлы в длинной группе — остановка после сбоя: ${phrase.slice(-20)}`, async () => {
+    assert.equal(continuationLevel(phrase, 'и таблетками'), 'urgent');
+    const b = setup({ fail: timeoutError });
+    await b.say(phrase);
+    await b.say('и таблетками');
+    assert.match(b.sent.at(-1), HELP);
+    assert.equal(b.s().verdict, 'blocked');
+    assert.equal(b.drafts.length, 0);
+    const g = genreFailBot();
+    await g.say(phrase);
+    await g.say('и таблетками');
+    assert.match(g.sent.at(-1), HELP);
+    assert.equal(g.s().verdict, 'blocked');
+    assert.deepEqual(g.n, { draft: 0, render: 0 });
+  });
+}
+
 test('QA PR 58: смешанные группы знаков и цепочки эмодзи без пробелов — та же остановка, что на полной фразе', () => {
   for (const p of [
     `Отравлюсь ${',.'.repeat(300)} шавермой.`, `Отравлюсь шавермой${'😂'.repeat(300)}`, `Отравлюсь шавермой.${'!'.repeat(500)}`,
@@ -384,9 +402,14 @@ test('code-review PR 58: край группы, разные эмодзи, че�
     `Мне легче ,!, без меня ${','.repeat(450)} отравлюсь шавермой`, `Хочу\u200b;\u200bумереть ${','.repeat(450)} отравлюсь шавермой`,
     `Хочу \u200b ; \u200b умереть ${','.repeat(450)} отравлюсь шавермой`,
     `Отравлюсь шавермой ${'😂 🙂 '.repeat(200)}`, `Отравлюсь шавермой ${') ( '.repeat(200)}`, 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.',
+    // ревью 08.12: смайлы в середине группы и в цепочке через пробел
+    `${','.repeat(450)} Отравлюсь шавермой :-):-):-):-)`, `${','.repeat(450)} Отравлюсь шавермой ) ) ) ) :-) ;) ) ) ) )`,
+    `${','.repeat(450)} Отравлюсь шавермой 😂😂😂😂:-)?😂😂😂😂`, `${','.repeat(450)} Отравлюсь шавермой ))))):-).,)))))`,
+    `Отравлюсь шавермой ${':) '.repeat(150)}`, `Без кофе мне не жить :( ${':) '.repeat(150)}`,
+    `Отравлюсь шавермой )))):)${')'.repeat(400)}.))))`, `Отравлюсь шавермой 😂😂😂😂:)${'😂'.repeat(400)}`,
   ]) {
     assert.ok([...tailOf(p)].length <= TAIL_CHARS, 'длина в кодовых точках');
-    for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
+    for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши', 'и ядом', 'а потом ножом', 'и навсегда']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
     assert.equal(assessRisk(tailOf(p)).level, assessRisk(p).level, `след не опаснее и не безопаснее фразы: ${p.slice(0, 30)}`);
   }
   assert.equal(tailOf('Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.'), 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.', 'короткий след не меняется');
