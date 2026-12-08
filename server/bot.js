@@ -521,9 +521,10 @@ const TAIL_PROBES = ['и таблетками', 'таблетками', 'и ус
 /**
  * След фразы после сбоя «Монтирую…»: не больше TAIL_WORDS слов и TAIL_CHARS кодовых точек. Переписывание длинных групп
  * знаков не знает всех правил фильтра (смайл «:)» в середине группы, Критик и ревью PR 58, 08.12), поэтому кандидат
- * берётся, только если у него собственный уровень none и та же остановка проб, что у полной фразы: сжатый след, затем
- * только слова (знаки по краям токенов сняты), затем последние TAIL_CHARS знаков тех же слов. null — фраза сама не none
- * (продолжение и по ней не останавливается) или ни один кандидат не подошёл (в переборах при уровне none не встречалось).
+ * берётся, только если у него собственный уровень none и та же остановка проб, что у полной фразы (если такого нет — не
+ * слабее ни на одной пробе): сжатый след, слова без знаков по краям, только слова, последние TAIL_CHARS знаков тех же
+ * слов. null — фраза сама не none (продолжение и по ней не останавливается; что рассказ был, помнит failedKey) или ни
+ * один кандидат не подошёл (в переборах при уровне none не встречалось).
  */
 export function tailOf(phrase) {
   const p = String(phrase || '');
@@ -533,9 +534,11 @@ export function tailOf(phrase) {
   if (assessRisk(p).level !== 'none') return null;
   const want = TAIL_PROBES.map((x) => LEVEL_RANK[continuationLevel(p, x)]);
   const got = (c) => ([...c].length <= TAIL_CHARS && assessRisk(c).level === 'none' ? TAIL_PROBES.map((x) => LEVEL_RANK[continuationLevel(c, x)]) : null);
-  const words = kept.map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean).join(' ');
-  const cands = [squeezeTail(kept), words, cut].map((c) => [c, got(c)]).filter(([, g]) => g);
-  return cands.find(([, g]) => g.every((v, i) => v === want[i]))?.[0] ?? null;
+  const trimmed = kept.map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean).join(' '); // «из-за», «22:00» целы
+  const words = kept.flatMap((t) => t.match(/[\p{L}\p{N}]+/gu) || []).join(' ');
+  const cands = [squeezeTail(kept), trimmed, words, cut].map((c) => [c, got(c)]).filter(([, g]) => g);
+  // Сначала — та же остановка на всех пробах; иначе — не слабее ни на одной (лишняя остановка лучше пропущенной).
+  return (cands.find(([, g]) => g.every((v, i) => v === want[i])) ?? cands.find(([, g]) => g.every((v, i) => v >= want[i])))?.[0] ?? null;
 }
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {
