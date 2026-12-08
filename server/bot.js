@@ -474,72 +474,6 @@ const withCaption = (story, caption) => (caption ? `${story}\n${caption}` : stor
 // после текста, который кончается бытовой формой списка, — продолжение (решение 16.11, (б), уточнение родителя:
 // союз, а не регистр). Уровень считается по последней фразе прежнего текста и новому сообщению вместе; продолжение —
 // только если этот уровень выше уровня сообщения самого по себе (QA PR 16), иначе 'none'.
-/** Предел следа несостоявшегося рассказа в словах без учёта знаков (docs/DECISIONS.md, решение 07.12). */
-export const TAIL_WORDS = 12;
-/** Предел длины следа в знаках: рассказ без пробелов не сохраняется целиком. */
-export const TAIL_CHARS = 400;
-const isWordToken = (t) => /[\p{L}\p{N}]/u.test(t);
-// Токены фразы от её TAIL_WORDS-го слова с конца (знаки и эмодзи лимит не расходуют).
-function keptWords(phrase) {
-  const tokens = String(phrase || '').split(/\s+/).filter(Boolean);
-  let start = tokens.length;
-  for (let words = 0; start > 0 && words < TAIL_WORDS;) if (isWordToken(tokens[--start])) words++;
-  return tokens.slice(start);
-}
-/**
- * Сжатие следа (токены keptWords): текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
- * расходуют (Критик PR 58: запятые вытесняли «Отравлюсь»). Если след не длиннее TAIL_CHARS знаков — он как написан, и
- * проверка продолжения видит ровно то же, что в полной фразе. Длиннее — сжатие, при котором сохраняются слова, по 4
- * краевых знака каждой группы и разделители [.!?…;:,] из её середины по одному разу (QA и Критик PR 58, 08.12); то же для
- * цепочки элементов-знаков между словами, середина прилипает к хвосту без новых пробелов. Если и после этого длиннее —
- * последние TAIL_CHARS кодовых точек.
- */
-function squeezeTail(kept) {
-  const isWord = isWordToken;
-  if ([...kept.join(' ')].length <= TAIL_CHARS) return kept.join(' ');
-  // края группы + каждый разделитель из её середины один раз: выброшенная середина не склеивает то, что знак разделял
-  const E = 4; // краевые знаки группы остаются как есть: смайл после «не жить :)» меняет вывод фильтра
-  const edges = (xs) => (xs.length > 2 * E ? [...xs.slice(0, E), ...new Set(xs.slice(E, -E).join('').split('').filter((c) => /[.!?…;:,]/u.test(c))), ...xs.slice(-E)] : xs);
-  const squeeze = (t) => t.replace(/[^\p{L}\p{N}]+/gu, (run) => edges([...run]).join(''));
-  const gapEdges = (xs) => {
-    if (xs.length <= 2 * E) return xs;
-    const mid = edges(xs).slice(E, -E).join(''); // разделители середины прилипают к хвосту, без новых пробелов
-    return [...xs.slice(0, E), mid + xs.at(-E), ...xs.slice(1 - E)];
-  };
-  const out = [];
-  let gap = [];
-  for (const t of kept.map(squeeze)) {
-    if (isWord(t)) { out.push(...gapEdges(gap), t); gap = []; } else gap.push(t);
-  }
-  out.push(...gapEdges(gap));
-  const cps = [...out.join(' ')];
-  return cps.length > TAIL_CHARS ? cps.slice(-TAIL_CHARS).join('') : cps.join('');
-}
-// Проверка следа: та же остановка продолжений, что у полной фразы, — по одному продолжению на каждый вид правила бытовых
-// форм (союз со способом, способ без союза, тревожный обрывок, обычная речь).
-const TAIL_PROBES = ['и таблетками', 'таблетками', 'и уснуть', 'а потом с крыши', 'с крыши', 'и пусть плачут', 'и всё'];
-/**
- * След фразы после сбоя «Монтирую…»: не больше TAIL_WORDS слов и TAIL_CHARS кодовых точек. Переписывание длинных групп
- * знаков не знает всех правил фильтра (смайл «:)» в середине группы, Критик и ревью PR 58, 08.12), поэтому кандидат
- * берётся, только если у него собственный уровень none и та же остановка проб, что у полной фразы (если такого нет — не
- * слабее ни на одной пробе): сжатый след, слова без знаков по краям, только слова, последние TAIL_CHARS знаков тех же
- * слов. null — фраза сама не none (продолжение и по ней не останавливается; что рассказ был, помнит failedKey) или ни
- * один кандидат не подошёл (в переборах при уровне none не встречалось).
- */
-export function tailOf(phrase) {
-  const p = String(phrase || '');
-  const kept = keptWords(p);
-  const cut = [...kept.join(' ')].slice(-TAIL_CHARS).join('');
-  // Фраза сама не none: продолжение и по ней не останавливается — след не хранится (что рассказ был, помнит failedKey).
-  if (assessRisk(p).level !== 'none') return null;
-  const want = TAIL_PROBES.map((x) => LEVEL_RANK[continuationLevel(p, x)]);
-  const got = (c) => ([...c].length <= TAIL_CHARS && assessRisk(c).level === 'none' ? TAIL_PROBES.map((x) => LEVEL_RANK[continuationLevel(c, x)]) : null);
-  const trimmed = kept.map((t) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean).join(' '); // «из-за», «22:00» целы
-  const words = kept.flatMap((t) => t.match(/[\p{L}\p{N}]+/gu) || []).join(' ');
-  const cands = [squeezeTail(kept), trimmed, words, cut].map((c) => [c, got(c)]).filter(([, g]) => g);
-  // Сначала — та же остановка на всех пробах; иначе — не слабее ни на одной (лишняя остановка лучше пропущенной).
-  return (cands.find(([, g]) => g.every((v, i) => v === want[i])) ?? cands.find(([, g]) => g.every((v, i) => v >= want[i])))?.[0] ?? null;
-}
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {
   const body = String(next || '').trim();
@@ -616,9 +550,9 @@ export function createBot({
   };
   // Рассказ для проверок безопасности: вместе с правками, отклонёнными по длине (s.overflow, только в памяти).
   // Иначе угрозу можно разбить на две правки у предела: первая отклонена и выпала бы из контекста фильтра.
-  // Рассказа нет после неудачного «Монтирую…» — только его последняя фраза (safetyTail): продолжение («и таблетками»)
-  // по-прежнему проверяется в связке с ней, а сам рассказ не хранится.
-  const seenStory = (s) => (!s.story ? s.safetyTail || '' : s.overflow?.length ? `${s.story}${EDIT_SEP}${s.overflow.join(EDIT_SEP)}` : s.story);
+  // После неудачного «Монтирую…» рассказ — в failedStory, только для проверки безопасности следующего сообщения
+  // (решение координатора 08.12): продолжение («и таблетками») проверяется в связке с ним, в черновик он не идёт.
+  const seenStory = (s) => (!s.story ? s.failedStory || '' : s.overflow?.length ? `${s.story}${EDIT_SEP}${s.overflow.join(EDIT_SEP)}` : s.story);
   // Метрики — только при действующем согласии (проверка перед запуском, п. 3): до 6Ж, после отказа, /start, /delete
   // (сессии нет) и для поздних кнопок старых сообщений запись не делается. Запись привязана к циклу согласия, в котором
   // началось событие (рассказ, доставка, сообщение во время доставки; новый цикл — только через /start), и проверяется
@@ -747,7 +681,7 @@ export function createBot({
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   const forgetStory = (s) => {
     dropGenreAsk(s);
-    s.safetyTail = s.failedKey = null; // след несостоявшегося рассказа доставке не нужен — стирается сразу (решение 07.12)
+    s.failedStory = s.failedKey = null; // несостоявшийся рассказ доставке не нужен — стирается сразу (решение 08.12)
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
@@ -901,14 +835,15 @@ export function createBot({
     // распознавание и ответы) — в сессию и в модель не идёт; явная опасность — экран остановки.
     if (!sameConsent(chatId, s, cycle)) return outsideConsent(chatId, s, story);
     const prevStory = seenStory(s); // с правками, отклонёнными по длине: продолжение видит и их
-    const hadStory = Boolean(prevStory || s.failedKey); // брошенный рассказ без следа (фраза отмечена фильтром) — тоже рассказ
+    const failed = !s.story && Boolean(s.failedStory); // prevStory — несостоявшийся рассказ: только для проверки
     // Решение 16.11 (б): тревожный обрывок после бытовой формы прежнего текста — продолжение рассказа уровня concern:
     // черновик строится по обоим сообщениям вместе, дальше решает модельная проверка перед рендером.
     const cont = continuationLevel(prevStory, story);
     // У предела длины склейка целиком не поместится в черновик: тогда — последняя фраза и обрывок (как в проверке).
-    // После неудачного «Монтирую…» prevStory — только последняя фраза несостоявшегося рассказа: тревожное продолжение
-    // склеивается с ней одной (как continuationContext), чтобы уровень и помощь не потерялись; остальной рассказ не хранится.
-    if (cont === 'concern') story = prevStory.length + story.length < STORY_MAX ? `${prevStory}\n${story}` : continuationContext(prevStory, story);
+    // После неудачного «Монтирую…» склейки нет: черновик — только из нового сообщения, тревожное продолжение даёт ему
+    // уровень concern (помощь, тяжёлый рассказ, модельная проверка перед рендером) — решение координатора 08.12.
+    const contConcern = cont === 'concern' && failed;
+    if (cont === 'concern' && !failed) story = prevStory.length + story.length < STORY_MAX ? `${prevStory}\n${story}` : continuationContext(prevStory, story);
     // Предел на участника (Б6 п. 2) — до сброса сессии и до дорогой работы: отклонённый рассказ не трогает черновик.
     // Явная опасность модели не требует (остановка локально) и предел не расходует. Рассказ уровня «тяжело» получает
     // контакты помощи и при исчерпании предела. ticket возвращается, если черновика не было.
@@ -934,11 +869,11 @@ export function createBot({
     s.story = story;
     s.originalStory = story;
     s.overflow = null;
-    s.safetyTail = s.failedKey = null; // хвост несостоявшегося рассказа больше не нужен: есть новый рассказ
+    s.failedStory = s.failedKey = null; // несостоявшийся рассказ больше не нужен: есть новый рассказ
     s.stage = 'drafting';
     // Решение 16.11 (б): однозначное продолжение бытовой формы прежнего текста — остановка. Собственный urgent нового
     // сообщения после рассказа — тоже сразу, до любых отправок (как до разбора QA PR 16).
-    if (cont === 'urgent' || (hadStory && assessRisk(story).level === 'urgent')) return stopForSafety(chatId, s, 'urgent', { at: 'continuation' }, cycle);
+    if (cont === 'urgent' || (prevStory && assessRisk(story).level === 'urgent')) return stopForSafety(chatId, s, 'urgent', { at: 'continuation' }, cycle);
     const prior = gate.status(s.scope, story);
     if (isBlocked(s, story) || prior.kind === 'safety') {
       return stopForSafety(chatId, s, 'urgent', { at: 'repeat' }, cycle);
@@ -961,16 +896,17 @@ export function createBot({
       // вопрос не дошёл — предел не держится
       try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; if (sameConsent(chatId, s, cycle)) await abandonStory(chatId, s, e); } throw e; }
     }
-    return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal });
+    if (contConcern) gate.markConcern(s.scope, story); // тяжёлый рассказ: обычные титры, проверка перед рендером
+    return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, contConcern });
   }
 
-  // Отправка до черновика не удалась (попытка уже возвращена): незавершённый рассказ не хранится и не склеивается со
-  // следующим сообщением (решение координатора 06.12). Остаются последняя фраза (правило продолжения) и ключ (поздняя
-  // остановка того же рассказа), без текста. Сообщение могло дойти (таймаут, обрыв без ответа, таймаут при чтении
+  // Отправка до черновика не удалась (попытка уже возвращена): незавершённый рассказ остаётся только в памяти сессии и
+  // только для проверки безопасности следующего сообщения (failedStory, решение координатора 08.12), в черновик и ролик
+  // не идёт; ключ — для поздней остановки того же рассказа. Сообщение могло дойти (таймаут, обрыв без ответа, таймаут при чтении
   // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
   async function abandonStory(chatId, s, e) {
     s.stage = 'idle';
-    s.safetyTail = tailOf(lastPhrase(joinEdits(seenStory(s))));
+    s.failedStory = seenStory(s);
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
@@ -1002,7 +938,7 @@ export function createBot({
     return buildDraft(chatId, s, { ...ask, urgentLocal: false, genre: code });
   }
 
-  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, genre, date = todayIso(now()) }) {
+  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, contConcern, genre, date = todayIso(now()) }) {
     const current = () => sameConsent(chatId, s, cycle) && s.draftId === gen && !isBlocked(s, story) && gate.status(s.scope, story).kind !== 'safety';
     try {
       await tg.action(chatId, 'typing');
@@ -1057,7 +993,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
-    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, r.risk && r.risk.level === 'concern', r.code, cycle, r.modelConcern ? undefined : genre, date, Boolean(r.hasNames));
+    if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, (r.risk && r.risk.level === 'concern') || Boolean(contConcern), r.code, cycle, r.modelConcern ? undefined : genre, date, Boolean(r.hasNames));
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
       if (s.draftId === gen) return stopForSafety(chatId, s, r.risk.level, { byModel: r.risk.byModel }, cycle);
@@ -1079,7 +1015,7 @@ export function createBot({
     }
     await logMetric(chatId, 'story', { source, period: s.period, chars: Math.round(story.length / 50) * 50 }, cycle);
     if (!current()) return;
-    if (r.risk.level === 'concern') await tg.send(chatId, helpMessage('concern'));
+    if (r.risk.level === 'concern' || contConcern) await tg.send(chatId, helpMessage('concern'));
     // Решение 16.11 (в): флаг модели — мягкий блок с контактами рядом с черновиком, без остановки ролика.
     else if (r.modelConcern) await tg.send(chatId, modelConcernMessage());
     if (!current()) return;
