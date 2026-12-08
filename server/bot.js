@@ -481,10 +481,10 @@ export const TAIL_CHARS = 400;
 /**
  * След фразы: текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
  * расходуют (Критик PR 58: запятые вытесняли «Отравлюсь»). Если след не длиннее TAIL_CHARS знаков — он как написан, и
- * проверка продолжения видит ровно то же, что в полной фразе. Длиннее (только при длинных группах знаков) — сжатие, при
- * котором сохраняются слова и края каждой группы, от которых зависят границы фразы (QA и Критик PR 58, 08.12):
- * сплошная группа знаков без пробелов → её первый и последний знак («,,,,» → «,,»); несколько элементов-знаков подряд
- * между словами → первый и последний. Если и после этого длиннее — последние TAIL_CHARS кодовых точек.
+ * проверка продолжения видит ровно то же, что в полной фразе. Длиннее — сжатие, при котором сохраняются слова, по 4
+ * краевых знака каждой группы и разделители [.!?…;:,] из её середины по одному разу (QA и Критик PR 58, 08.12); то же для
+ * цепочки элементов-знаков между словами, середина прилипает к хвосту без новых пробелов. Если и после этого длиннее —
+ * последние TAIL_CHARS кодовых точек.
  */
 export function tailOf(phrase) {
   const isWord = (t) => /[\p{L}\p{N}]/u.test(t);
@@ -493,14 +493,21 @@ export function tailOf(phrase) {
   for (let words = 0; start > 0 && words < TAIL_WORDS;) if (isWord(tokens[--start])) words++;
   const kept = tokens.slice(start);
   if ([...kept.join(' ')].length <= TAIL_CHARS) return kept.join(' ');
-  const edges = (xs) => (xs.length > 2 ? [xs[0], xs.at(-1)] : xs);
+  // края группы + каждый разделитель из её середины один раз: выброшенная середина не склеивает то, что знак разделял
+  const E = 4; // краевые знаки группы остаются как есть: смайл после «не жить :)» меняет вывод фильтра
+  const edges = (xs) => (xs.length > 2 * E ? [...xs.slice(0, E), ...new Set(xs.slice(E, -E).join('').split('').filter((c) => /[.!?…;:,]/u.test(c))), ...xs.slice(-E)] : xs);
   const squeeze = (t) => t.replace(/[^\p{L}\p{N}]+/gu, (run) => edges([...run]).join(''));
+  const gapEdges = (xs) => {
+    if (xs.length <= 2 * E) return xs;
+    const mid = edges(xs).slice(E, -E).join(''); // разделители середины прилипают к хвосту, без новых пробелов
+    return [...xs.slice(0, E), mid + xs.at(-E), ...xs.slice(1 - E)];
+  };
   const out = [];
   let gap = [];
   for (const t of kept.map(squeeze)) {
-    if (isWord(t)) { out.push(...edges(gap), t); gap = []; } else gap.push(t);
+    if (isWord(t)) { out.push(...gapEdges(gap), t); gap = []; } else gap.push(t);
   }
-  out.push(...edges(gap));
+  out.push(...gapEdges(gap));
   const cps = [...out.join(' ')];
   return cps.length > TAIL_CHARS ? cps.slice(-TAIL_CHARS).join('') : cps.join('');
 }

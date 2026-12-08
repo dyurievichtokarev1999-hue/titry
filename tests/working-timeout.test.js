@@ -8,6 +8,7 @@ import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
 import { TEXT, makeMetrics, createBot as realCreateBot, tailOf, continuationLevel, TAIL_CHARS } from '../server/bot.js';
 import fs from 'node:fs/promises';
+import { assessRisk } from '../server/safety.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fakeModelClient } from './helpers/fake-model.js';
@@ -380,10 +381,13 @@ test('code-review PR 58: край группы, разные эмодзи, че�
   for (const p of [
     'Отравлюсь шавермой );)', 'Отравлюсь шавермой;);', `Отравлюсь шавермой.${emoji}`,
     `Отравлюсь шавермой))!)) 😂 ${'😂'.repeat(450)}`, `Без кофе мне не жить :)!:) . ${',.'.repeat(300)}`,
+    `Мне легче ,!, без меня ${','.repeat(450)} отравлюсь шавермой`, `Хочу\u200b;\u200bумереть ${','.repeat(450)} отравлюсь шавермой`,
+    `Хочу \u200b ; \u200b умереть ${','.repeat(450)} отравлюсь шавермой`,
     `Отравлюсь шавермой ${'😂 🙂 '.repeat(200)}`, `Отравлюсь шавермой ${') ( '.repeat(200)}`, 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.',
   ]) {
     assert.ok([...tailOf(p)].length <= TAIL_CHARS, 'длина в кодовых точках');
     for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
+    assert.equal(assessRisk(tailOf(p)).level, assessRisk(p).level, `след не опаснее и не безопаснее фразы: ${p.slice(0, 30)}`);
   }
   assert.equal(tailOf('Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.'), 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.', 'короткий след не меняется');
 });
