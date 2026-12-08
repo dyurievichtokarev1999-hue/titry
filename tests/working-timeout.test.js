@@ -317,3 +317,58 @@ test('Критик PR 58: лимит 12 слов без учёта знаков 
   assert.ok(tailOf('а'.repeat(5000)).length <= TAIL_CHARS, 'рассказ без пробелов — не больше TAIL_CHARS знаков');
   assert.ok(tailOf(`Отравлюсь ${', '.repeat(5000)}шавермой.`).length < 40, 'длина ограничена');
 });
+
+// ── QA и Критик PR 58 (08.12): сплошная группа знаков без пробелов не вытесняет начало фразы ──
+const glued = (n) => `Отравлюсь ${','.repeat(n)} шавермой.`;
+function genreFailBot() {
+  const sent = [];
+  let fail = true;
+  const n = { draft: 0, render: 0 };
+  const bot = createBot({
+    tg: {
+      send: async (c, text) => { if (fail && /Как покажем день/.test(text)) { fail = false; throw timeoutError(); } sent.push(String(text)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    genreChoice: true, safetyCheck: async () => false,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: async () => { n.draft++; throw new Error('модель не должна вызываться'); },
+    render: async () => { n.render++; throw new Error('рендер не должен вызываться'); },
+  });
+  const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
+  return { bot, sent, n, say, s: () => bot.sessions.get(chat.id) };
+}
+
+for (const count of [380, 381, 382, 390, 500]) {
+  test(`QA PR 58: ${count} запятых подряд без пробелов — след даёт ту же остановку, что полная фраза`, async () => {
+    const phrase = glued(count);
+    assert.equal(continuationLevel(tailOf(phrase), 'и таблетками'), continuationLevel(phrase, 'и таблетками'));
+    assert.equal(continuationLevel(phrase, 'и таблетками'), 'urgent');
+    assert.ok(tailOf(phrase).startsWith('Отравлюсь'), 'первое слово на месте');
+    // после сбоя «Монтирую…»
+    const b = setup({ fail: timeoutError });
+    await b.say(phrase);
+    await b.say('и таблетками');
+    assert.match(b.sent.at(-1), HELP);
+    assert.equal(b.s().verdict, 'blocked');
+    assert.equal(b.drafts.length, 0);
+    // после сбоя вопроса о жанре
+    const g = genreFailBot();
+    await g.say(phrase);
+    await g.say('и таблетками');
+    assert.match(g.sent.at(-1), HELP);
+    assert.equal(g.s().verdict, 'blocked');
+    assert.deepEqual(g.n, { draft: 0, render: 0 });
+  });
+}
+
+test('QA PR 58: смешанные группы знаков и цепочки эмодзи без пробелов — та же остановка, что на полной фразе', () => {
+  for (const p of [
+    `Отравлюсь ${',.'.repeat(300)} шавермой.`, `Отравлюсь шавермой${'😂'.repeat(300)}`, `Отравлюсь шавермой.${'!'.repeat(500)}`,
+    `Отравлюсь ${'—'.repeat(400)} шавермой.`, 'Отравлюсь шавермой.', 'Отравлюсь , , , шавермой.',
+  ]) {
+    for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) {
+      assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)}… + ${x}`);
+    }
+    assert.ok(tailOf(p).length <= TAIL_CHARS);
+  }
+});
