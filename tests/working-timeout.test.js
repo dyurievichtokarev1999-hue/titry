@@ -364,7 +364,7 @@ for (const count of [380, 381, 382, 390, 500]) {
   });
 }
 
-for (const phrase of [`Отравлюсь шавермой ${':) '.repeat(150)}`, `${','.repeat(450)} Отравлюсь шавермой :-):-):-):-)`]) {
+for (const phrase of [`Отравлюсь шавермой ${':) '.repeat(150)}`, `${','.repeat(450)} Отравлюсь шавермой :-):-):-):-)`, `Отравлюсь шавермой${':-)'.repeat(150)}`]) {
   test(`ревью PR 58 (08.12): смайлы в длинной группе — остановка после сбоя: ${phrase.slice(-20)}`, async () => {
     assert.equal(continuationLevel(phrase, 'и таблетками'), 'urgent');
     const b = setup({ fail: timeoutError });
@@ -410,9 +410,18 @@ test('code-review PR 58: край группы, разные эмодзи, че�
   ]) {
     assert.ok([...(tailOf(p) ?? '')].length <= TAIL_CHARS, 'длина в кодовых точках');
     for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши', 'и ядом', 'а потом ножом', 'и навсегда']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
-    // фраза сама не none — продолжение и по ней не останавливается, след не хранится; иначе след тоже none
-    if (assessRisk(p).level !== 'none') assert.equal(tailOf(p), null, `фраза с собственным уровнем: ${p.slice(0, 30)}`);
-    else assert.equal(assessRisk(tailOf(p)).level, 'none', `след не опаснее фразы: ${p.slice(0, 30)}`);
+    // у фразы без собственного уровня след тоже без него (иначе продолжение по следу не остановится)
+    if (assessRisk(p).level === 'none') assert.equal(assessRisk(tailOf(p)).level, 'none', `след не опаснее фразы: ${p.slice(0, 30)}`);
   }
   assert.equal(tailOf('Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.'), 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.', 'короткий след не меняется');
+});
+
+test('code-review PR 58: после сбоя рассказа с тревожной фразой urgent следующего сообщения — остановка до «Монтирую…»', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Сосед ответит за всё, я купил топор.');
+  const before = b.sent.length;
+  await b.say('Хочу умереть.');
+  assert.match(b.sent.at(-1), HELP);
+  assert.ok(!b.sent.slice(before).some((t) => /Монтирую/.test(t)), 'без «Монтирую…» перед остановкой');
+  assert.equal(b.drafts.length, 0);
 });
