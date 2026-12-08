@@ -912,8 +912,9 @@ export function createBot({
   async function abandonStory(chatId, s, e) {
     s.stage = 'idle';
     // повторный сбой на тревожном продолжении: прежний несостоявшийся рассказ не теряется
-    s.failedStory = s.story && s.failedStory ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
-    s.failedAt = Date.now();
+    const again = Boolean(s.story && s.failedStory);
+    s.failedStory = again ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
+    if (!again) s.failedAt = Date.now(); // срок — от первого сбоя: повторный его не продлевает
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);

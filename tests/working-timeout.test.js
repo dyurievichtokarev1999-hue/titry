@@ -438,10 +438,15 @@ test('code-review PR 58: тревожное продолжение после с
 test('code-review PR 58: повторный сбой на тревожном продолжении не теряет прежний рассказ', async () => {
   const b = setup({ fail: timeoutError });
   await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  const first = b.s().failedAt -= 60 * 60 * 1000; // первый сбой — час назад
   b.armFail(); // второй сбой «Монтирую…» — на тревожном продолжении
   await b.say('и хватит');
   assert.equal(b.drafts.length, 0);
   assert.equal(b.s().failedStory, 'Утром я пила чай. Отравлюсь шавермой.\nи хватит', 'прежний рассказ на месте, как при склейке');
+  assert.equal(b.s().failedAt, first, 'повторный сбой срок не продлевает');
+  b.s().failedAt = first - 2 * 60 * 60 * 1000 - 1000; // 3 ч от первого сбоя
+  b.bot.sweep();
+  assert.equal(b.s().failedStory, null, 'стёрт по сроку от первого сбоя');
 });
 
 test('code-review PR 58: несостоявшийся рассказ стирается через 3 ч после сбоя, даже если сессия жива', async () => {
