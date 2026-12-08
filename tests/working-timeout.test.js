@@ -390,7 +390,7 @@ test('QA PR 58: смешанные группы знаков и цепочки �
     for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) {
       assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)}… + ${x}`);
     }
-    assert.ok([...tailOf(p)].length <= TAIL_CHARS);
+    assert.ok([...(tailOf(p) ?? '')].length <= TAIL_CHARS);
   }
 });
 
@@ -408,9 +408,11 @@ test('code-review PR 58: край группы, разные эмодзи, че�
     `Отравлюсь шавермой ${':) '.repeat(150)}`, `Без кофе мне не жить :( ${':) '.repeat(150)}`,
     `Отравлюсь шавермой )))):)${')'.repeat(400)}.))))`, `Отравлюсь шавермой 😂😂😂😂:)${'😂'.repeat(400)}`,
   ]) {
-    assert.ok([...tailOf(p)].length <= TAIL_CHARS, 'длина в кодовых точках');
+    assert.ok([...(tailOf(p) ?? '')].length <= TAIL_CHARS, 'длина в кодовых точках');
     for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши', 'и ядом', 'а потом ножом', 'и навсегда']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
-    assert.equal(assessRisk(tailOf(p)).level, assessRisk(p).level, `след не опаснее и не безопаснее фразы: ${p.slice(0, 30)}`);
+    // фраза сама не none — продолжение и по ней не останавливается, след не хранится; иначе след тоже none
+    if (assessRisk(p).level !== 'none') assert.equal(tailOf(p), null, `фраза с собственным уровнем: ${p.slice(0, 30)}`);
+    else assert.equal(assessRisk(tailOf(p)).level, 'none', `след не опаснее фразы: ${p.slice(0, 30)}`);
   }
   assert.equal(tailOf('Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.'), 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.', 'короткий след не меняется');
 });

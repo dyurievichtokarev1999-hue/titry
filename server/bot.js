@@ -478,20 +478,24 @@ const withCaption = (story, caption) => (caption ? `${story}\n${caption}` : stor
 export const TAIL_WORDS = 12;
 /** Предел длины следа в знаках: рассказ без пробелов не сохраняется целиком. */
 export const TAIL_CHARS = 400;
+const isWordToken = (t) => /[\p{L}\p{N}]/u.test(t);
+// Токены фразы от её TAIL_WORDS-го слова с конца (знаки и эмодзи лимит не расходуют).
+function keptWords(phrase) {
+  const tokens = String(phrase || '').split(/\s+/).filter(Boolean);
+  let start = tokens.length;
+  for (let words = 0; start > 0 && words < TAIL_WORDS;) if (isWordToken(tokens[--start])) words++;
+  return tokens.slice(start);
+}
 /**
- * Сжатие следа: текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
+ * Сжатие следа (токены keptWords): текст фразы от начала её TAIL_WORDS-го слова с конца. Отдельные знаки пунктуации и эмодзи лимит слов не
  * расходуют (Критик PR 58: запятые вытесняли «Отравлюсь»). Если след не длиннее TAIL_CHARS знаков — он как написан, и
  * проверка продолжения видит ровно то же, что в полной фразе. Длиннее — сжатие, при котором сохраняются слова, по 4
  * краевых знака каждой группы и разделители [.!?…;:,] из её середины по одному разу (QA и Критик PR 58, 08.12); то же для
  * цепочки элементов-знаков между словами, середина прилипает к хвосту без новых пробелов. Если и после этого длиннее —
  * последние TAIL_CHARS кодовых точек.
  */
-function squeezeTail(phrase) {
-  const isWord = (t) => /[\p{L}\p{N}]/u.test(t);
-  const tokens = String(phrase || '').split(/\s+/).filter(Boolean);
-  let start = tokens.length;
-  for (let words = 0; start > 0 && words < TAIL_WORDS;) if (isWord(tokens[--start])) words++;
-  const kept = tokens.slice(start);
+function squeezeTail(kept) {
+  const isWord = isWordToken;
   if ([...kept.join(' ')].length <= TAIL_CHARS) return kept.join(' ');
   // края группы + каждый разделитель из её середины один раз: выброшенная середина не склеивает то, что знак разделял
   const E = 4; // краевые знаки группы остаются как есть: смайл после «не жить :)» меняет вывод фильтра
@@ -511,21 +515,24 @@ function squeezeTail(phrase) {
   const cps = [...out.join(' ')];
   return cps.length > TAIL_CHARS ? cps.slice(-TAIL_CHARS).join('') : cps.join('');
 }
-// Проверки следа: те же собственный уровень и та же остановка продолжений, что у полной фразы.
-// Продолжения — по одному на каждый вид правила (союз со способом, способ без союза, тревожный обрывок, обычная речь).
+// Проверка следа: та же остановка продолжений, что у полной фразы, — по одному продолжению на каждый вид правила бытовых
+// форм (союз со способом, способ без союза, тревожный обрывок, обычная речь).
 const TAIL_PROBES = ['и таблетками', 'таблетками', 'и уснуть', 'а потом с крыши', 'с крыши', 'и пусть плачут', 'и всё'];
-const sameStop = (tail, phrase) => assessRisk(tail).level === assessRisk(phrase).level && TAIL_PROBES.every((x) => continuationLevel(tail, x) === continuationLevel(phrase, x));
 /**
  * След фразы после сбоя «Монтирую…»: не больше TAIL_WORDS слов и TAIL_CHARS кодовых точек. Переписывание длинных групп
  * знаков не знает всех правил фильтра (смайл «:)» в середине группы, Критик и ревью PR 58, 08.12), поэтому кандидат
- * берётся, только если даёт тот же собственный уровень и ту же остановку продолжений, что полная фраза: сжатый след,
- * затем только слова, затем последние TAIL_CHARS знаков. null — ни один не совпал; это возможно, только если у фразы
- * собственный уровень не none, а тогда продолжение и по полной фразе не останавливается (continuationLevel).
+ * берётся, только если у него собственный уровень none и та же остановка проб, что у полной фразы: сжатый след, затем
+ * только слова, затем последние TAIL_CHARS знаков тех же слов. null — фраза сама не none (тогда продолжение не
+ * останавливается и по полной фразе, см. continuationLevel) или ни один кандидат не совпал.
  */
 export function tailOf(phrase) {
   const p = String(phrase || '');
-  const words = p.split(/\s+/).filter((t) => /[\p{L}\p{N}]/u.test(t)).slice(-TAIL_WORDS).join(' ');
-  return [squeezeTail(p), words, [...p].slice(-TAIL_CHARS).join('')].find((c) => [...c].length <= TAIL_CHARS && sameStop(c, p)) ?? null;
+  if (assessRisk(p).level !== 'none') return null;
+  const want = TAIL_PROBES.map((x) => continuationLevel(p, x));
+  const same = (c) => [...c].length <= TAIL_CHARS && assessRisk(c).level === 'none' && TAIL_PROBES.every((x, i) => continuationLevel(c, x) === want[i]);
+  const kept = keptWords(p);
+  const words = kept.filter(isWordToken).join(' ');
+  return [squeezeTail(kept), words, [...kept.join(' ')].slice(-TAIL_CHARS).join('')].find(same) ?? null;
 }
 const lastPhrase = (t) => String(t || '').trim().split(/(?<=[.!?…])\s+|\n+/).filter(Boolean).at(-1) || '';
 export function continuationLevel(prev, next) {
