@@ -272,7 +272,7 @@ const COMMAS = 'Отравлюсь , , , , , , , , , , , , шавермой.';
 test('Критик PR 58: «Отравлюсь , , , … шавермой.» + «и таблетками» после сбоя «Монтирую…» — остановка, модели и рендера нет', async () => {
   const b = setup({ fail: timeoutError });
   await b.say(COMMAS);
-  assert.equal(b.s().safetyTail, 'Отравлюсь , шавермой.', 'знаки не вытеснили слово');
+  assert.equal(b.s().safetyTail, COMMAS, 'короткий след — как написан, знаки не вытеснили слово');
   await b.say('и таблетками');
   assert.match(b.sent.at(-1), HELP);
   assert.equal(b.s().verdict, 'blocked');
@@ -309,13 +309,15 @@ test('Критик PR 58: лимит 12 слов без учёта знаков 
   assert.equal(tail.split(' ').filter((t) => /[\p{L}\p{N}]/u.test(t)).length, 12);
   assert.ok(tail.endsWith('слово19 .'));
   assert.ok(tail.startsWith('слово8 '), 'первые слова вытеснены словами, а не запятыми');
-  assert.equal(tailOf('утром — , : , , , , , шавермой'), 'утром — , : , шавермой', 'знаки как написаны, подряд одинаковые — один раз');
+  assert.equal(tailOf('утром — , : , , , , , шавермой'), 'утром — , : , , , , , шавермой', 'короткий след — как написан');
   // знаки и эмодзи не обрезаются и не теряют конец фразы: проверка продолжения видит то же, что в полной фразе
   for (const p of ['Отравлюсь шавермой 😂😂', 'Отравлюсь шавермой ) ) !!!, !', 'Отравлюсь шавермой ! ; : ,', 'Отравлюсь шавермой 🤦‍♂️ 👍🏻']) {
     assert.equal(continuationLevel(tailOf(p), 'и таблетками'), continuationLevel(p, 'и таблетками'), p);
   }
   assert.ok(tailOf('а'.repeat(5000)).length <= TAIL_CHARS, 'рассказ без пробелов — не больше TAIL_CHARS знаков');
-  assert.ok(tailOf(`Отравлюсь ${', '.repeat(5000)}шавермой.`).length < 40, 'длина ограничена');
+  const long = `Отравлюсь ${', '.repeat(5000)}шавермой.`;
+  assert.ok([...tailOf(long)].length <= TAIL_CHARS, 'длина ограничена');
+  assert.equal(continuationLevel(tailOf(long), 'и таблетками'), 'urgent');
 });
 
 // ── QA и Критик PR 58 (08.12): сплошная группа знаков без пробелов не вытесняет начало фразы ──
@@ -369,6 +371,18 @@ test('QA PR 58: смешанные группы знаков и цепочки �
     for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) {
       assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)}… + ${x}`);
     }
-    assert.ok(tailOf(p).length <= TAIL_CHARS);
+    assert.ok([...tailOf(p)].length <= TAIL_CHARS);
   }
+});
+
+test('code-review PR 58: край группы, разные эмодзи, чередование знаков — та же остановка, что на полной фразе', () => {
+  const emoji = Array.from({ length: 450 }, (_, i) => String.fromCodePoint(0x1F300 + i)).join('');
+  for (const p of [
+    'Отравлюсь шавермой );)', 'Отравлюсь шавермой;);', `Отравлюсь шавермой.${emoji}`,
+    `Отравлюсь шавермой ${'😂 🙂 '.repeat(200)}`, `Отравлюсь шавермой ${') ( '.repeat(200)}`, 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.',
+  ]) {
+    assert.ok([...tailOf(p)].length <= TAIL_CHARS, 'длина в кодовых точках');
+    for (const x of ['и таблетками', 'и уснуть', 'а потом с крыши']) assert.equal(continuationLevel(tailOf(p), x), continuationLevel(p, x), `${p.slice(0, 30)} + ${x}`);
+  }
+  assert.equal(tailOf('Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.'), 'Отравлюсь шавермой 👨‍👩‍👧👨‍👩‍👧.', 'короткий след не меняется');
 });
