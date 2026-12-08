@@ -17,7 +17,7 @@ const chat = { id: 77501, type: 'private' };
 const timeoutError = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
 const HELP = /8-800|112|помощ/i;
 
-function setup({ fail } = {}) {
+function setup({ fail, checks } = {}) {
   const sent = [];
   const drafts = [];
   const n = { untake: 0 };
@@ -33,13 +33,13 @@ function setup({ fail } = {}) {
     action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
   };
   const bot = createBot({
-    tg, admission, safetyCheck: async () => false, checkRetryMs: 0,
+    tg, admission, safetyCheck: async (t) => { checks?.push(t); return false; }, checkRetryMs: 0,
     metrics: { hash: () => 'timeout-fictional', log: async () => {}, forget: async () => {} },
     draft: (story, o) => { drafts.push(story); return makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }); },
     render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
   });
   const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
-  return { bot, sent, drafts, n, say, admission, s: () => bot.sessions.get(chat.id) };
+  return { bot, sent, drafts, n, say, admission, armFail: () => { failNext = fail; }, s: () => bot.sessions.get(chat.id) };
 }
 
 test('таймаут после «Монтирую…»: ровно одно новое сообщение, попытка возвращена, рассказа в сессии нет', async () => {
@@ -268,7 +268,7 @@ test('после сбоя рассказ хранится целиком (тол
   assert.ok(b.sent.some((t) => HELP.test(t)), 'блок помощи');
   assert.deepEqual(b.drafts, ['и хватит'], 'черновик — только из нового сообщения');
   assert.ok(!JSON.stringify(b.s().episode || {}).includes('Утром'), 'прежний рассказ не в строках ролика');
-  assert.equal(b.s().failedStory, null, 'новый рассказ принят — прежний стёрт');
+  assert.ok(b.s().failedStory, 'тревожное продолжение: прежний рассказ остаётся для модельной проверки');
 });
 
 // ── Критик PR 58: разделители не вытесняют контекст остановки ──
@@ -420,4 +420,37 @@ test('code-review PR 58: после сбоя рассказа с тревожн�
   assert.match(b.sent.at(-1), HELP);
   assert.ok(!b.sent.slice(before).some((t) => /Монтирую/.test(t)), 'без «Монтирую…» перед остановкой');
   assert.equal(b.drafts.length, 0);
+});
+
+test('code-review PR 58: тревожное продолжение после сбоя — модельная проверка перед рендером видит и прежнюю фразу', async () => {
+  const checks = [];
+  const b = setup({ fail: timeoutError, checks });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  const more = 'и хватит. Днём я гуляла в парке с собакой. Вечером я читала книгу.';
+  await b.say(more);
+  assert.deepEqual(b.drafts, [more], 'черновик — только из нового сообщения');
+  assert.ok(!JSON.stringify(b.s().episode).includes('Утром'), 'прежний рассказ не в строках');
+  await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.s().draftToken}`, message: { chat } } }).catch(() => {});
+  assert.ok(checks.length >= 1, 'проверка перед рендером была');
+  assert.ok(checks.at(-1).includes(`Отравлюсь шавермой.\n${more}`), 'модель видит связку');
+});
+
+test('code-review PR 58: повторный сбой на тревожном продолжении не теряет прежний рассказ', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  b.armFail(); // второй сбой «Монтирую…» — на тревожном продолжении
+  await b.say('и хватит');
+  assert.equal(b.drafts.length, 0);
+  assert.equal(b.s().failedStory, 'Утром я пила чай. Отравлюсь шавермой.\nи хватит', 'прежний рассказ на месте, как при склейке');
+});
+
+test('code-review PR 58: несостоявшийся рассказ стирается через 3 ч после сбоя, даже если сессия жива', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  assert.ok(b.s().failedStory);
+  b.s().failedAt = Date.now() - 3 * 60 * 60 * 1000 - 1000;
+  b.bot.sweep();
+  assert.equal(b.bot.sessions.has(chat.id), true, 'сессия жива');
+  assert.equal(b.s().failedStory, null);
+  assert.equal(b.s().failedKey, null);
 });

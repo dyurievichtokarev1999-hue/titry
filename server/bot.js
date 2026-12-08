@@ -607,7 +607,11 @@ export function createBot({
 
   function sweep() {
     const limit = Date.now() - SESSION_TTL_MS;
-    for (const [id, s] of sessions) if (s.touched < limit) { dropGenreAsk(s); sessions.delete(id); }
+    for (const [id, s] of sessions) {
+      if (s.touched < limit) { dropGenreAsk(s); sessions.delete(id); continue; }
+      // несостоявшийся рассказ — не дольше срока сессии от сбоя, даже если сессия жива (решение 08.12)
+      if (s.failedAt < limit) s.failedStory = s.failedKey = s.failedAt = null;
+    }
   }
 
   // Токен кнопок черновика: новый для каждого номера черновика, плёнка и музыка его не меняют.
@@ -681,7 +685,7 @@ export function createBot({
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   const forgetStory = (s) => {
     dropGenreAsk(s);
-    s.failedStory = s.failedKey = null; // несостоявшийся рассказ доставке не нужен — стирается сразу (решение 08.12)
+    s.failedStory = s.failedKey = s.failedAt = null; // несостоявшийся рассказ доставке не нужен — стирается сразу (решение 08.12)
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
     // Поколение меняется, только если есть что забыть: повторный сброс (/start, затем «Нет») не затирает forgotGen.
@@ -869,7 +873,8 @@ export function createBot({
     s.story = story;
     s.originalStory = story;
     s.overflow = null;
-    s.failedStory = s.failedKey = null; // несостоявшийся рассказ больше не нужен: есть новый рассказ
+    // несостоявшийся рассказ больше не нужен: есть новый рассказ; тревожное продолжение его — нужен модельной проверке
+    if (!contConcern) s.failedStory = s.failedKey = s.failedAt = null;
     s.stage = 'drafting';
     // Решение 16.11 (б): однозначное продолжение бытовой формы прежнего текста — остановка. Собственный urgent нового
     // сообщения после рассказа — тоже сразу, до любых отправок (как до разбора QA PR 16).
@@ -906,7 +911,9 @@ export function createBot({
   // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
   async function abandonStory(chatId, s, e) {
     s.stage = 'idle';
-    s.failedStory = seenStory(s);
+    // повторный сбой на тревожном продолжении: прежний несостоявшийся рассказ не теряется
+    s.failedStory = s.story && s.failedStory ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
+    s.failedAt = Date.now();
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
@@ -1112,7 +1119,8 @@ export function createBot({
     const cancelled = () => (s.veto || 0) >= myDelivery;
     s.delivering = (s.delivering || 0) + 1;
     try {
-    const text = `${joinEdits(story)}\n${episodeToText(ep)}`;
+    // тревожное продолжение несостоявшегося рассказа: модель видит и его последнюю фразу (как при склейке, решение 16.11)
+    const text = `${s.failedStory ? `${continuationContext(s.failedStory, joinEdits(story))}` : joinEdits(story)}\n${episodeToText(ep)}`;
     const g = await track(chatId, gate.verify(s.scope, original, ep, text));
     if (!alive(chatId, s) || s.draftId !== gen) return; // удалённая или заменённая сессия не оживает
     if (g.kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'check', byModel: !!g.byModel }, cycle);
