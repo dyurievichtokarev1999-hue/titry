@@ -857,8 +857,12 @@ export function createBot({
     s.overflow = null;
     s.stage = 'drafting';
     // Решение 16.11 (б): однозначное продолжение бытовой формы прежнего текста — остановка. Собственный urgent нового
-    // сообщения после рассказа — тоже сразу, до любых отправок (как до разбора QA PR 16).
-    if (cont === 'urgent' || (prevStory && assessRisk(story).level === 'urgent')) return stopForSafety(chatId, s, 'urgent', { at: 'continuation' }, cycle);
+    // сообщения — тоже сразу, до любых отправок, и первым сообщением (решение координатора 07.12: иначе сбой
+    // «Монтирую…» и смена поколения оставляли его без экрана остановки).
+    if (urgentLocal) {
+      const repeat = isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
+      return stopForSafety(chatId, s, 'urgent', { at: cont === 'urgent' || (prevStory && !repeat) ? 'continuation' : repeat ? 'repeat' : 'story' }, cycle);
+    }
     const prior = gate.status(s.scope, story);
     if (isBlocked(s, story) || prior.kind === 'safety') {
       return stopForSafety(chatId, s, 'urgent', { at: 'repeat' }, cycle);
@@ -871,7 +875,7 @@ export function createBot({
       return tg.send(chatId, TEXT.checkUnavailable);
     }
     // Н1: вопрос о жанре — только рассказу, который локальная проверка пропустила без замечаний: остановки выше уже
-    // отработали, urgent без прежнего рассказа и concern (свой, продолжения или флаг модели) вопроса не получают —
+    // отработали (urgent сюда не доходит), concern (свой, продолжения или флаг модели) вопроса не получают —
     // черновик без жанровой подачи, как раньше. Титры года — тоже без вопроса: жанры написаны для дня.
     // Модельная проверка перед рендером остаётся прежней.
     if (genreChoice && s.period === 'day' && cont === 'none' && assessRisk(story).level === 'none' && !gate.hasConcern(s.scope, story)) {
@@ -881,7 +885,7 @@ export function createBot({
       // вопрос не дошёл — предел не держится
       try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; } throw e; }
     }
-    return buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal });
+    return buildDraft(chatId, s, { story, source, cycle, gen, refund });
   }
 
   function dropGenreAsk(s) {
@@ -907,10 +911,10 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.checkUnavailable);
     }
-    return buildDraft(chatId, s, { ...ask, urgentLocal: false, genre: code });
+    return buildDraft(chatId, s, { ...ask, genre: code });
   }
 
-  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, urgentLocal, genre, date = todayIso(now()) }) {
+  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, genre, date = todayIso(now()) }) {
     const current = () => sameConsent(chatId, s, cycle) && s.draftId === gen && !isBlocked(s, story) && gate.status(s.scope, story).kind !== 'safety';
     try {
       await tg.action(chatId, 'typing');
@@ -930,7 +934,7 @@ export function createBot({
       // тон quiet и с жанром: «бережно, без эпитетов» не спорит с подачей и держит факты
       const make = () => draft(story, { date, period: s.period, tone: 'quiet', ...(genre ? { genre } : {}) });
       // Черновик — в пределах общего числа мест; нет места за время ожидания — «не получилось собрать черновик».
-      r = await track(chatId, admission && !urgentLocal ? admission.run(make) : make());
+      r = await track(chatId, admission ? admission.run(make) : make());
     } catch (e) {
       logError('draft', e);
       refund(); // черновика нет — предел не расходуется
