@@ -450,10 +450,10 @@ test('бот: тревожное сообщение во время сборки
   release();
   await playing;
   assert.equal(videos, 0, 'ролик с призывом не ушёл');
-  assert.ok(sent.some((t) => t.startsWith('Ролик пока не отправляю')), 'короткая реплика');
+  assert.ok(sent.some((t) => t.startsWith('Ролик не отправлен')), 'короткая реплика');
   assert.ok(sent.some((t) => HELP.test(t)), 'блок помощи');
   assert.ok(!sent.some((t) => /не получилось/i.test(t)), 'без «не получилось»');
-  assert.equal(sent.filter((t) => t.startsWith('Ролик пока не отправляю')).length, 1);
+  assert.equal(sent.filter((t) => t.startsWith('Ролик не отправлен')).length, 1);
   await press(`play:${bot.sessions.get(chat.id).draftToken}`);
   assert.equal(renders.length, 2);
   assert.equal(renders[1].cta, false, 'повторный ▶ — без призыва');
@@ -488,7 +488,7 @@ test('бот: тревога во время сборки при сбое про
   release();
   await playing;
   assert.equal(videos, 0);
-  assert.ok(!sent.some((t) => t.startsWith('Ролик пока не отправляю')), 'при «неизвестно» — прежний ответ, без второй реплики');
+  assert.ok(!sent.some((t) => t.startsWith('Ролик не отправлен')), 'при «неизвестно» — прежний ответ, без второй реплики');
   await press(`play:${bot.sessions.get(chat.id).draftToken}`);
   assert.equal(renders.at(-1).cta, false, 'повторный ▶ — без призыва');
 });
@@ -504,7 +504,7 @@ for (const helpFails of [false, true]) {
           await new Promise((r) => setTimeout(r, 30)); // помощь отправляется дольше
           if (helpFails) throw new Error('telegram');
           order.push('help');
-        } else if (t.startsWith('Ролик пока не отправляю')) order.push('held');
+        } else if (t.startsWith('Ролик не отправлен')) order.push('held');
       },
       action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''),
       sendVideo: async (c, file, extra, { ready } = {}) => { if (ready) await ready(); },
@@ -597,4 +597,9 @@ for (const flag of [false, true]) test(`стык в боте: жанр кноп�
   assert.equal(s.skeleton.title, 'Один день');
   assert.ok(sent.some((m) => m.text === TEXT.namesHint), 'подсказка про имена');
   assert.ok(!JSON.stringify(logs).includes('Тамил'), 'имени нет в метриках');
+});
+
+test('реплика удержания — уточнение Редактора 06.12: кнопка названа дословно, без срока и обещаний', () => {
+  assert.equal(TEXT.heavyHeld, 'Ролик не отправлен. Если захочешь посмотреть новую версию с теми же строками, нажми «▶ Смотреть титры» ещё раз.');
+  assert.doesNotMatch(TEXT.heavyHeld, /(?<![а-яё])(ждёт|никуда|час|минут|скоро|позже|обязательно|продолж|пауз)|\d/iu, 'без срока и обещаний');
 });
