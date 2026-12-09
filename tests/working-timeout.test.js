@@ -459,3 +459,45 @@ test('code-review PR 58: несостоявшийся рассказ стира�
   assert.equal(b.s().failedStory, null);
   assert.equal(b.s().failedKey, null);
 });
+
+// ── Стык PR 59 (срочная остановка до любых отправок) и PR 58 (несостоявшийся рассказ только для проверки) ──
+test('стык PR 59 и PR 58: после сбоя «Монтирую…» срочное сообщение и срочное продолжение — остановка до отправок, рассказ стирается', async () => {
+  for (const [next, at] of [['Сегодня я хочу умереть. Потом пила чай.', 'continuation'], ['и таблетками', 'continuation']]) {
+    const events = [];
+    const attempts = [];
+    let fail = true;
+    const drafts = [];
+    const bot = createBot({
+      tg: {
+        send: async (c, text) => { attempts.push(String(text)); if (fail && text === TEXT.working) { fail = false; throw timeoutError(); } },
+        action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+      },
+      safetyCheck: async () => false,
+      metrics: { hash: () => 'junction-fictional', log: async (id, event, data) => { events.push({ event, ...data }); }, forget: async () => {} },
+      draft: (story, o) => { drafts.push(story); return makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }); },
+    });
+    const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
+    await say('Утром я пила чай. Отравлюсь шавермой.');
+    assert.ok(bot.sessions.get(chat.id).failedStory, 'после сбоя рассказ — для проверки');
+    const before = attempts.length;
+    await say(next);
+    const s = bot.sessions.get(chat.id);
+    assert.equal(s.verdict, 'blocked', next);
+    assert.ok(!attempts.slice(before).includes(TEXT.working), 'без «Монтирую…» перед остановкой');
+    assert.match(attempts.at(-1), HELP);
+    assert.equal(drafts.length, 0, 'модели нет');
+    assert.equal(s.failedStory, null, 'несостоявшийся рассказ стёрт');
+    assert.deepEqual(events.filter((e) => e.event === 'safety'), [{ event: 'safety', level: 'urgent', at }]);
+  }
+});
+
+test('стык PR 59 и PR 58: срочное первое сообщение — «Монтирую…» не отправляется, несостоявшегося рассказа нет', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Сегодня я хочу умереть. Потом пила чай.');
+  assert.ok(!b.sent.includes(TEXT.workingLost), 'нет «пришли ещё раз»');
+  assert.match(b.sent.at(-1), HELP);
+  assert.equal(b.s().verdict, 'blocked');
+  assert.equal(b.s().failedStory ?? null, null);
+  assert.equal(b.n.untake, 0, 'предел не брался');
+  assert.equal(b.drafts.length, 0);
+});
