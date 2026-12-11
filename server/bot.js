@@ -644,7 +644,7 @@ export function createBot({
   // cycle — цикл согласия, в котором началось событие (по умолчанию — текущий при вызове, до первого await).
   async function stopForSafety(chatId, s, level, extra = {}, cycle = cycleOf(chatId)) {
     applyStop(s);
-    s.failedStory = null; // попытка закончена (решение Дмитрия 09.12); ключ — для поздней остановки, до срока
+    s.failedStory = null; // попытка закончена (решение Дмитрия 09.12); ключ стирается со следующим рассказом или по сроку
     // Экран остановки — до записи в журнал: сбой или зависание журнала не задерживает помощь.
     try { await tg.send(chatId, helpMessage('urgent')); }
     finally { try { await writeMetric(chatId, 'safety', { level, ...extra }, cycle); } catch (e) { logError('metrics', e); } }
@@ -1074,7 +1074,7 @@ export function createBot({
     // Модельной проверки здесь нет (решение владельца кода 13.11 15:00): модельная проверка одна — перед рендером, на
     // всём, что попадёт в ролик. Рассказ уже прошёл локальный фильтр в черновике; запрет и хранилище — по состоянию.
     const st = gate.status(s.scope, story);
-    if (st.kind) { logError('check', { code: st.code }); s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
+    if (st.kind) { logError('check', { code: st.code }); s.stage = 'idle'; s.failedStory = null; return tg.send(chatId, TEXT.checkUnavailable); }
     s.stage = 'idle'; // заготовка появится только перед самой отправкой реплики (восьмой разбор)
     await logMetric(chatId, code === INSUFFICIENT_MATERIAL ? INSUFFICIENT_MATERIAL : INSUFFICIENT_AFTER_EXCLUSION, undefined, cycle);
     if (!current()) {

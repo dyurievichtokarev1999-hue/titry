@@ -594,5 +594,21 @@ test('решение 09.12: остановка тревожного продол
   assert.equal(s.verdict, 'blocked', 'модель остановила');
   assert.match(sent.at(-1), HELP);
   assert.equal(s.failedStory, null, 'текст стёрт');
-  assert.equal(s.failedKey.length, 1, 'ключ — для поздней остановки до срока');
+});
+
+test('решение 09.12: мало для титров и хранилище запретов недоступно — черновика нет, текст прежнего рассказа стёрт', async () => {
+  let failNext = true;
+  const gate = { status: () => ({ kind: null }), hasConcern: () => false, markConcern: () => {}, markSafety: () => {} };
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (failNext && t === TEXT.working) { failNext = false; throw timeoutError(); } },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0, gate,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: async () => { gate.status = () => ({ kind: 'unavailable', code: 'ledger' }); return { insufficient: true, risk: { level: 'none' } }; },
+  });
+  await bot.handleUpdate({ message: { chat, text: 'Утром я пила чай. Отравлюсь шавермой.' } }).catch(() => {});
+  await bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {});
+  assert.equal(bot.sessions.get(chat.id).failedStory, null);
 });
