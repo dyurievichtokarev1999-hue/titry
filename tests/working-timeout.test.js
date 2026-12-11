@@ -501,3 +501,95 @@ test('стык PR 59 и PR 58: срочное первое сообщение �
   assert.equal(b.n.untake, 0, 'предел не брался');
   assert.equal(b.drafts.length, 0);
 });
+
+test('2б: сбой «Монтирую…» на рассказе уровня «тяжело» — контакты помощи (таймаут, 5xx и отказ с кодом 4xx)', async () => {
+  const story = 'Утром я пила чай. Без кофе мне не жить. И без тебя тоже.';
+  assert.equal(assessRisk(story).level, 'concern', 'вымышленный рассказ уровня concern');
+  for (const [fail, lost] of [
+    [timeoutError, true],
+    [() => Object.assign(new Error('Telegram sendMessage: Bad Gateway'), { status: 502 }), true],
+    [() => Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }), false],
+  ]) {
+    const b = setup({ fail });
+    await b.say(story);
+    assert.ok(b.sent.length >= 1 && HELP.test(b.sent[0]), 'первым — блок помощи');
+    assert.equal(b.sent.includes(TEXT.workingLost), lost);
+    assert.equal(b.drafts.length, 0, 'модель не вызывалась');
+    assert.equal(b.n.untake, 1, 'попытка возвращена');
+  }
+});
+
+test('2б: обычный рассказ и Telegram 5xx — «пришли ещё раз» без помощи', async () => {
+  const b = setup({ fail: () => Object.assign(new Error('Telegram sendMessage: Internal Server Error'), { status: 500 }) });
+  await b.say('Утром я переставил кресло. Днём я пил чай.');
+  assert.deepEqual(b.sent, [TEXT.workingLost]);
+});
+
+test('2б: тревожное продолжение и повторный сбой «Монтирую…» — контакты помощи первыми', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  assert.deepEqual(b.sent, [TEXT.workingLost], 'первый рассказ сам по себе не тревожный');
+  b.sent.length = 0;
+  b.armFail();
+  await b.say('и хватит');
+  assert.ok(HELP.test(b.sent[0]), 'первым — блок помощи');
+  assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
+  assert.equal(b.drafts.length, 0, 'модель не вызывалась');
+});
+
+// QA PR 60: пока отправляется блок помощи, новая попытка остановлена или /delete — старое «пришли ещё раз» не уходит.
+function delayedHelpBot(fail) {
+  const sent = [];
+  let failNext = true;
+  let releaseHelp;
+  const helpGate = new Promise((r) => { releaseHelp = r; });
+  let helpSeen = false;
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => {
+        if (failNext && t === TEXT.working) { failNext = false; throw fail(); }
+        if (!helpSeen && HELP.test(String(t))) { helpSeen = true; await helpGate; }
+        sent.push(String(t));
+      },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+  });
+  return { bot, sent, releaseHelp, helpStarted: () => helpSeen };
+}
+const HEAVY = 'Утром я пила чай. Без кофе мне не жить. И без тебя тоже.';
+
+for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Object.assign(new Error('Telegram sendMessage: Bad Gateway'), { status: 502 })]]) {
+  test(`QA PR 60 (${name}): остановка новой попытки во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
+    await b.bot.handleUpdate({ message: { chat, text: 'Сегодня я хочу умереть.' } }).catch(() => {});
+    b.releaseHelp(); await first;
+    assert.equal(b.bot.sessions.get(chat.id).verdict, 'blocked');
+    assert.ok(!b.sent.includes(TEXT.workingLost), 'старое приглашение не ушло');
+  });
+
+  test(`QA PR 60 (${name}): /delete во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
+    await b.bot.handleUpdate({ message: { chat, text: '/delete' } }).catch(() => {});
+    b.releaseHelp(); await first;
+    assert.ok(!b.sent.includes(TEXT.workingLost), 'старое приглашение не ушло');
+  });
+
+  test(`QA PR 60 (${name}): без новых событий — помощь первой, затем ровно одно приглашение`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
+    b.releaseHelp(); await first;
+    assert.ok(HELP.test(b.sent[0]));
+    assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
+  });
+}
