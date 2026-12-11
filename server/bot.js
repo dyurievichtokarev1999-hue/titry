@@ -1587,7 +1587,7 @@ export function createBot({
       const original = s.originalStory || s.story;
       // Рассказ, который тем временем запрещён, черновика не открывает: карточка помощи (восьмой разбор).
       if (isBlocked(s, original) || gate.status(s.scope, original).kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' });
-      if (gate.status(s.scope, original).kind) { s.skeleton = null; s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
+      if (gate.status(s.scope, original).kind) { s.skeleton = null; s.failedStory = null; s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
       s.episode = s.skeleton; s.skeleton = null; s.verdict = 'ok'; s.edits = 0; s.stage = 'draft';
     }
     if ((s.stage === 'draft' || s.stage === 'watched') && s.episode) {
