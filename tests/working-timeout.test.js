@@ -565,7 +565,8 @@ for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Obje
   test(`QA PR 60 (${name}): остановка новой попытки во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
     const b = delayedHelpBot(fail);
     const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
-    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
     await b.bot.handleUpdate({ message: { chat, text: 'Сегодня я хочу умереть.' } }).catch(() => {});
     b.releaseHelp(); await first;
     assert.equal(b.bot.sessions.get(chat.id).verdict, 'blocked');
@@ -575,7 +576,8 @@ for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Obje
   test(`QA PR 60 (${name}): /delete во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
     const b = delayedHelpBot(fail);
     const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
-    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
     await b.bot.handleUpdate({ message: { chat, text: '/delete' } }).catch(() => {});
     b.releaseHelp(); await first;
     assert.ok(!b.sent.includes(TEXT.workingLost), 'старое приглашение не ушло');
@@ -584,7 +586,8 @@ for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Obje
   test(`QA PR 60 (${name}): без новых событий — помощь первой, затем ровно одно приглашение`, async () => {
     const b = delayedHelpBot(fail);
     const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
-    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    for (let i = 0; i < 1000 && !b.helpStarted(); i++) await new Promise((r) => setImmediate(r));
+    assert.ok(b.helpStarted(), 'блок помощи отправлялся');
     b.releaseHelp(); await first;
     assert.ok(HELP.test(b.sent[0]));
     assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
