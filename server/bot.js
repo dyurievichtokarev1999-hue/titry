@@ -907,14 +907,16 @@ export function createBot({
       try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; if (sameConsent(chatId, s, cycle)) await abandonStory(chatId, s, e); } throw e; }
     }
     if (contConcern) gate.markConcern(s.scope, story); // тяжёлый рассказ: обычные титры, проверка перед рендером
-    return buildDraft(chatId, s, { story, source, cycle, gen, refund, contConcern });
+    const heavy = cont === 'concern' || assessRisk(story).level === 'concern' || gate.hasConcern(s.scope, story);
+    return buildDraft(chatId, s, { story, source, cycle, gen, refund, contConcern, heavy });
   }
 
   // Отправка до черновика не удалась (попытка уже возвращена): незавершённый рассказ остаётся только в памяти сессии и
   // только для проверки безопасности следующего сообщения (failedStory, решение координатора 08.12), в черновик и ролик
   // не идёт; ключ — для поздней остановки того же рассказа. Сообщение могло дойти (таймаут, обрыв без ответа, таймаут при чтении
-  // ответа 200) — одно короткое «пришли ещё раз»; отказ Telegram с кодом ошибки (403, 429…) — без сообщения.
-  async function abandonStory(chatId, s, e) {
+  // ответа 200, 5xx) — одно короткое «пришли ещё раз»; отказ Telegram с кодом 4xx (403, 429…) — без него.
+  // Рассказ уровня «тяжело» (heavy): контакты помощи при любом сбое — их иначе показала бы сборка черновика (задача 2б).
+  async function abandonStory(chatId, s, e, heavy = false) {
     s.stage = 'idle';
     // повторный сбой на тревожном продолжении: прежний несостоявшийся рассказ не теряется
     const again = Boolean(s.story && s.failedStory);
@@ -922,7 +924,8 @@ export function createBot({
     if (!again) s.failedAt = Date.now(); // срок — от первого сбоя: повторный его не продлевает
     s.failedKey = storyKey(s.originalStory || s.story);
     s.story = s.originalStory = s.overflow = null;
-    if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
+    if (heavy) await sendSafe(chatId, helpMessage('concern'));
+    if (!e?.status || e.status === 200 || e.status >= 500) await sendSafe(chatId, TEXT.workingLost);
   }
 
   function dropGenreAsk(s) {
@@ -951,7 +954,7 @@ export function createBot({
     return buildDraft(chatId, s, { ...ask, genre: code });
   }
 
-  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, contConcern, genre, date = todayIso(now()) }) {
+  async function buildDraft(chatId, s, { story, source, cycle, gen, refund, contConcern, heavy, genre, date = todayIso(now()) }) {
     const current = () => sameConsent(chatId, s, cycle) && s.draftId === gen && !isBlocked(s, story) && gate.status(s.scope, story).kind !== 'safety';
     try {
       await tg.action(chatId, 'typing');
@@ -961,7 +964,7 @@ export function createBot({
       // рассказ при том же согласии: новый рассказ, пришедший за время отправки, не трогается. Ошибка — дальше, в журнал.
       refund();
       // Явная опасность сюда не доходит: остановка — в handleStory до любых отправок (PR 59).
-      if (sameConsent(chatId, s, cycle) && s.draftId === gen) await abandonStory(chatId, s, e);
+      if (sameConsent(chatId, s, cycle) && s.draftId === gen) await abandonStory(chatId, s, e, heavy);
       throw e;
     }
     // Согласие сменилось, пока шли ответы: модель не вызывается. Запрет, поставленный за это время, — ниже, после

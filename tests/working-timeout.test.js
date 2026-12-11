@@ -501,3 +501,26 @@ test('стык PR 59 и PR 58: срочное первое сообщение �
   assert.equal(b.n.untake, 0, 'предел не брался');
   assert.equal(b.drafts.length, 0);
 });
+
+test('2б: сбой «Монтирую…» на рассказе уровня «тяжело» — контакты помощи (таймаут, 5xx и отказ с кодом 4xx)', async () => {
+  const story = 'Утром я пила чай. Без кофе мне не жить. И без тебя тоже.';
+  assert.equal(assessRisk(story).level, 'concern', 'вымышленный рассказ уровня concern');
+  for (const [fail, lost] of [
+    [timeoutError, true],
+    [() => Object.assign(new Error('Telegram sendMessage: Bad Gateway'), { status: 502 }), true],
+    [() => Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }), false],
+  ]) {
+    const b = setup({ fail });
+    await b.say(story);
+    assert.ok(b.sent.length >= 1 && HELP.test(b.sent[0]), 'первым — блок помощи');
+    assert.equal(b.sent.includes(TEXT.workingLost), lost);
+    assert.equal(b.drafts.length, 0, 'модель не вызывалась');
+    assert.equal(b.n.untake, 1, 'попытка возвращена');
+  }
+});
+
+test('2б: обычный рассказ и Telegram 5xx — «пришли ещё раз» без помощи', async () => {
+  const b = setup({ fail: () => Object.assign(new Error('Telegram sendMessage: Internal Server Error'), { status: 500 }) });
+  await b.say('Утром я переставил кресло. Днём я пил чай.');
+  assert.deepEqual(b.sent, [TEXT.workingLost]);
+});
