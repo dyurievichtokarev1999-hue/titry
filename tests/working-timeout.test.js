@@ -221,7 +221,7 @@ test('условие 2: /delete, /start (подтверждения заново
     b = await withTail();
     await b.bot.handleUpdate({ message: { chat, text: '/start' } });
     for (const d of path.slice(0, -1)) await b.press(d);
-    Object.assign(b.s(), { failedStory: TAIL, failedKey: 'k' });
+    Object.assign(b.s(), { failedStory: TAIL, failedKey: ['k'] });
     await b.press(path.at(-1));
     assert.equal(b.s().consent.step, 'declined', path.join(' → '));
     cleared(b, `«Нет»: ${path.at(-1)}`);
@@ -268,7 +268,7 @@ test('после сбоя рассказ хранится целиком (тол
   assert.ok(b.sent.some((t) => HELP.test(t)), 'блок помощи');
   assert.deepEqual(b.drafts, ['и хватит'], 'черновик — только из нового сообщения');
   assert.ok(!JSON.stringify(b.s().episode || {}).includes('Утром'), 'прежний рассказ не в строках ролика');
-  assert.ok(b.s().failedStory, 'тревожное продолжение: прежний рассказ остаётся для модельной проверки');
+  assert.ok(b.s().failedStory, 'тревожное продолжение: прежний рассказ остаётся для модельной проверки (досборка строк)');
 });
 
 // ── Критик PR 58: разделители не вытесняют контекст остановки ──
@@ -428,11 +428,13 @@ test('code-review PR 58: тревожное продолжение после с
   await b.say('Утром я пила чай. Отравлюсь шавермой.');
   const more = 'и хватит. Днём я гуляла в парке с собакой. Вечером я читала книгу.';
   await b.say(more);
+  assert.ok(b.s().failedStory, 'до модельной проверки прежний рассказ на месте');
   assert.deepEqual(b.drafts, [more], 'черновик — только из нового сообщения');
   assert.ok(!JSON.stringify(b.s().episode).includes('Утром'), 'прежний рассказ не в строках');
   await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.s().draftToken}`, message: { chat } } }).catch(() => {});
   assert.ok(checks.length >= 1, 'проверка перед рендером была');
   assert.ok(checks.at(-1).includes(`Отравлюсь шавермой.\n${more}`), 'модель видит связку');
+  assert.ok(b.s().failedStory, 'черновик жив (правки, повторный ▶) — прежний рассказ остаётся для проверки');
 });
 
 test('code-review PR 58: повторный сбой на тревожном продолжении не теряет прежний рассказ', async () => {
@@ -500,4 +502,113 @@ test('стык PR 59 и PR 58: срочное первое сообщение �
   assert.equal(b.s().failedStory ?? null, null);
   assert.equal(b.n.untake, 0, 'предел не брался');
   assert.equal(b.drafts.length, 0);
+});
+
+test('решение 09.12: повторный сбой не теряет ключ первого рассказа — его поздняя остановка даёт экран помощи', async () => {
+  const sent = [];
+  let working = 0;
+  let release;
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (t === TEXT.working && ++working >= 2) throw timeoutError(); sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: () => new Promise((r) => { release = () => r({ risk: { level: 'urgent', byModel: true } }); }),
+  });
+  const X = 'Утром я пила чай. Отравлюсь шавермой.';
+  const first = bot.handleUpdate({ message: { chat, text: X } }).catch(() => {});
+  while (!release) await new Promise((r) => setImmediate(r));
+  await bot.handleUpdate({ message: { chat, text: X } }).catch(() => {}); // тот же рассказ, «Монтирую…» по таймауту
+  await bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {}); // тревожное продолжение, снова сбой
+  assert.equal(bot.sessions.get(chat.id).failedKey.length, 2, 'ключи обоих несостоявшихся рассказов');
+  release(); await first; // модель по первому поколению: опасно
+  assert.match(sent.at(-1), HELP);
+});
+
+test('решение 09.12: черновика не получилось — попытка закончена, текст прежнего рассказа стёрт, ключ остаётся', async () => {
+  for (const r of [{ draftFailed: true, code: 'x' }, { unavailable: true, code: 'x' }, null]) {
+    let failNext = true;
+    const sent = [];
+    const bot = createBot({
+      tg: {
+        send: async (c, t) => { if (failNext && t === TEXT.working) { failNext = false; throw timeoutError(); } sent.push(String(t)); },
+        action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+      },
+      admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+      metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+      draft: async () => { if (!r) throw new Error('сбой модели'); return r; },
+    });
+    await bot.handleUpdate({ message: { chat, text: 'Утром я пила чай. Отравлюсь шавермой.' } }).catch(() => {});
+    await bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {});
+    const s = bot.sessions.get(chat.id);
+    assert.equal(s.failedStory, null, `текст стёрт: ${JSON.stringify(r)}`);
+    assert.equal(s.failedKey.length, 1, 'ключ — для поздней остановки до срока');
+  }
+});
+
+test('решение 09.12: поздняя остановка первого рассказа, когда продолжение уже в работе — экран помощи', async () => {
+  const sent = [];
+  let working = 0;
+  const releases = [];
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (t === TEXT.working && ++working === 2) throw timeoutError(); sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: () => new Promise((r) => { releases.push(() => r({ risk: { level: 'urgent', byModel: true } })); }),
+  });
+  const X = 'Утром я пила чай. Отравлюсь шавермой.';
+  const first = bot.handleUpdate({ message: { chat, text: X } }).catch(() => {});
+  while (!releases.length) await new Promise((r) => setImmediate(r));
+  await bot.handleUpdate({ message: { chat, text: X } }).catch(() => {}); // тот же рассказ, «Монтирую…» по таймауту
+  const cont = bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {}); // продолжение, «Монтирую…» дошло
+  while (releases.length < 2) await new Promise((r) => setImmediate(r));
+  releases[0](); await first; // модель по первому рассказу: опасно
+  assert.match(sent.at(-1), HELP);
+  assert.equal(bot.sessions.get(chat.id).verdict, 'blocked');
+  releases[1](); await cont;
+});
+
+test('решение 09.12: остановка тревожного продолжения моделью перед рендером стирает текст прежнего рассказа, ключ остаётся', async () => {
+  let failNext = true;
+  const sent = [];
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (failNext && t === TEXT.working) { failNext = false; throw timeoutError(); } sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => true, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+    render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
+  });
+  await bot.handleUpdate({ message: { chat, text: 'Утром я пила чай. Отравлюсь шавермой.' } }).catch(() => {});
+  await bot.handleUpdate({ message: { chat, text: 'и хватит. Днём я гуляла в парке с собакой. Вечером я читала книгу.' } }).catch(() => {});
+  const s = bot.sessions.get(chat.id);
+  assert.ok(s.failedStory && s.episode, 'черновик продолжения, прежний рассказ — для проверки');
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${s.draftToken}`, message: { chat } } }).catch(() => {});
+  assert.equal(s.verdict, 'blocked', 'модель остановила');
+  assert.match(sent.at(-1), HELP);
+  assert.equal(s.failedStory, null, 'текст стёрт');
+});
+
+test('решение 09.12: мало для титров и хранилище запретов недоступно — черновика нет, текст прежнего рассказа стёрт', async () => {
+  let failNext = true;
+  const gate = { status: () => ({ kind: null }), hasConcern: () => false, markConcern: () => {}, markSafety: () => {} };
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (failNext && t === TEXT.working) { failNext = false; throw timeoutError(); } },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0, gate,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: async () => { gate.status = () => ({ kind: 'unavailable', code: 'ledger' }); return { insufficient: true, risk: { level: 'none' } }; },
+  });
+  await bot.handleUpdate({ message: { chat, text: 'Утром я пила чай. Отравлюсь шавермой.' } }).catch(() => {});
+  await bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {});
+  assert.equal(bot.sessions.get(chat.id).failedStory, null);
 });

@@ -590,8 +590,9 @@ export function createBot({
   };
   // Тот же рассказ сейчас в работе и не остановлен (для поздней остановки). После неудачного «Монтирую…» рассказа в
   // сессии нет — сверка по его ключу (failedKey), без текста.
+  // Ключи несостоявшихся рассказов сверяются и после того, как в работе уже продолжение (новый черновик).
   const sameStoryInWork = (s, story) => s.verdict !== 'blocked'
-    && (s.originalStory ? storyKey(s.originalStory) === storyKey(story) : !!s.failedKey && s.failedKey === storyKey(story));
+    && ((s.originalStory && storyKey(s.originalStory) === storyKey(story)) || !!s.failedKey?.includes(storyKey(story)));
   // Ключ рассказа: запрет по безопасности привязан к самому рассказу, а не к интерфейсу.
   const storyKey = (story) => crypto.createHash('sha256').update(String(story).toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()).digest('hex');
   let queue = Promise.resolve();
@@ -643,6 +644,7 @@ export function createBot({
   // cycle — цикл согласия, в котором началось событие (по умолчанию — текущий при вызове, до первого await).
   async function stopForSafety(chatId, s, level, extra = {}, cycle = cycleOf(chatId)) {
     applyStop(s);
+    s.failedStory = null; // попытка закончена (решение Дмитрия 09.12); ключ стирается со следующим рассказом или по сроку
     // Экран остановки — до записи в журнал: сбой или зависание журнала не задерживает помощь.
     try { await tg.send(chatId, helpMessage('urgent')); }
     finally { try { await writeMetric(chatId, 'safety', { level, ...extra }, cycle); } catch (e) { logError('metrics', e); } }
@@ -893,6 +895,7 @@ export function createBot({
       logError('check', { code: prior.code });
       refund(); // черновика нет — предел не расходуется
       s.stage = 'idle';
+      s.failedStory = null; // черновика нет — попытка закончена
       return tg.send(chatId, TEXT.checkUnavailable);
     }
     // Н1: вопрос о жанре — только рассказу, который локальная проверка пропустила без замечаний: остановки выше уже
@@ -920,7 +923,8 @@ export function createBot({
     const again = Boolean(s.story && s.failedStory);
     s.failedStory = again ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
     if (!again) s.failedAt = Date.now(); // срок — от первого сбоя: повторный его не продлевает
-    s.failedKey = storyKey(s.originalStory || s.story);
+    // ключи всех несостоявшихся рассказов: поздняя остановка первого не теряется при повторном сбое
+    s.failedKey = [...(again ? s.failedKey : []), storyKey(s.originalStory || s.story)];
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
   }
@@ -978,6 +982,7 @@ export function createBot({
       refund(); // черновика нет — предел не расходуется
       if (!current()) return;
       s.stage = 'idle';
+      s.failedStory = null; // черновика нет — попытка закончена (решение Дмитрия 09.12)
       await tg.send(chatId, TEXT.draftFail);
       return;
     }
@@ -993,6 +998,7 @@ export function createBot({
       refund();
       if (!current()) return;
       s.stage = 'idle';
+      s.failedStory = null; // черновика нет — попытка закончена
       return tg.send(chatId, TEXT.checkUnavailable);
     }
     if (r.draftFailed) {
@@ -1001,6 +1007,7 @@ export function createBot({
       refund();
       if (!current()) return;
       s.stage = 'idle';
+      s.failedStory = null; // черновика нет — попытка закончена
       return tg.send(chatId, TEXT.renderFail);
     }
     if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, (r.risk && r.risk.level === 'concern') || Boolean(contConcern), r.code, cycle, r.modelConcern ? undefined : genre, date, Boolean(r.hasNames));
@@ -1067,7 +1074,7 @@ export function createBot({
     // Модельной проверки здесь нет (решение владельца кода 13.11 15:00): модельная проверка одна — перед рендером, на
     // всём, что попадёт в ролик. Рассказ уже прошёл локальный фильтр в черновике; запрет и хранилище — по состоянию.
     const st = gate.status(s.scope, story);
-    if (st.kind) { logError('check', { code: st.code }); s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
+    if (st.kind) { logError('check', { code: st.code }); s.stage = 'idle'; s.failedStory = null; return tg.send(chatId, TEXT.checkUnavailable); }
     s.stage = 'idle'; // заготовка появится только перед самой отправкой реплики (восьмой разбор)
     await logMetric(chatId, code === INSUFFICIENT_MATERIAL ? INSUFFICIENT_MATERIAL : INSUFFICIENT_AFTER_EXCLUSION, undefined, cycle);
     if (!current()) {
@@ -1580,7 +1587,7 @@ export function createBot({
       const original = s.originalStory || s.story;
       // Рассказ, который тем временем запрещён, черновика не открывает: карточка помощи (восьмой разбор).
       if (isBlocked(s, original) || gate.status(s.scope, original).kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'late' });
-      if (gate.status(s.scope, original).kind) { s.skeleton = null; s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
+      if (gate.status(s.scope, original).kind) { s.skeleton = null; s.failedStory = null; s.stage = 'idle'; return tg.send(chatId, TEXT.checkUnavailable); }
       s.episode = s.skeleton; s.skeleton = null; s.verdict = 'ok'; s.edits = 0; s.stage = 'draft';
     }
     if ((s.stage === 'draft' || s.stage === 'watched') && s.episode) {
