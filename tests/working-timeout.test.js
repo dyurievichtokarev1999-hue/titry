@@ -221,7 +221,7 @@ test('условие 2: /delete, /start (подтверждения заново
     b = await withTail();
     await b.bot.handleUpdate({ message: { chat, text: '/start' } });
     for (const d of path.slice(0, -1)) await b.press(d);
-    Object.assign(b.s(), { failedStory: TAIL, failedKey: 'k' });
+    Object.assign(b.s(), { failedStory: TAIL, failedKey: ['k'] });
     await b.press(path.at(-1));
     assert.equal(b.s().consent.step, 'declined', path.join(' → '));
     cleared(b, `«Нет»: ${path.at(-1)}`);
@@ -571,4 +571,28 @@ test('решение 09.12: поздняя остановка первого р�
   assert.match(sent.at(-1), HELP);
   assert.equal(bot.sessions.get(chat.id).verdict, 'blocked');
   releases[1](); await cont;
+});
+
+test('решение 09.12: остановка тревожного продолжения моделью перед рендером стирает текст прежнего рассказа, ключ остаётся', async () => {
+  let failNext = true;
+  const sent = [];
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (failNext && t === TEXT.working) { failNext = false; throw timeoutError(); } sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => true, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+    render: async (e, o) => ({ seconds: 1, duration: 24, outPath: o.outPath }),
+  });
+  await bot.handleUpdate({ message: { chat, text: 'Утром я пила чай. Отравлюсь шавермой.' } }).catch(() => {});
+  await bot.handleUpdate({ message: { chat, text: 'и хватит. Днём я гуляла в парке с собакой. Вечером я читала книгу.' } }).catch(() => {});
+  const s = bot.sessions.get(chat.id);
+  assert.ok(s.failedStory && s.episode, 'черновик продолжения, прежний рассказ — для проверки');
+  await bot.handleUpdate({ callback_query: { id: 'q', data: `play:${s.draftToken}`, message: { chat } } }).catch(() => {});
+  assert.equal(s.verdict, 'blocked', 'модель остановила');
+  assert.match(sent.at(-1), HELP);
+  assert.equal(s.failedStory, null, 'текст стёрт');
+  assert.equal(s.failedKey.length, 1, 'ключ — для поздней остановки до срока');
 });
