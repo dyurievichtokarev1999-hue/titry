@@ -524,3 +524,15 @@ test('2б: обычный рассказ и Telegram 5xx — «пришли ещ
   await b.say('Утром я переставил кресло. Днём я пил чай.');
   assert.deepEqual(b.sent, [TEXT.workingLost]);
 });
+
+test('2б: тревожное продолжение и повторный сбой «Монтирую…» — контакты помощи первыми', async () => {
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  assert.deepEqual(b.sent, [TEXT.workingLost], 'первый рассказ сам по себе не тревожный');
+  b.sent.length = 0;
+  b.armFail();
+  await b.say('и хватит');
+  assert.ok(HELP.test(b.sent[0]), 'первым — блок помощи');
+  assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
+  assert.equal(b.drafts.length, 0, 'модель не вызывалась');
+});

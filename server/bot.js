@@ -907,7 +907,8 @@ export function createBot({
       try { return await tg.send(chatId, TEXT.genreAsk, { reply_markup: genreKeyboard(token) }); } catch (e) { if (s.draftId === gen) { dropGenreAsk(s); s.stage = 'idle'; if (sameConsent(chatId, s, cycle)) await abandonStory(chatId, s, e); } throw e; }
     }
     if (contConcern) gate.markConcern(s.scope, story); // тяжёлый рассказ: обычные титры, проверка перед рендером
-    const heavy = cont === 'concern' || assessRisk(story).level === 'concern' || gate.hasConcern(s.scope, story);
+    // как помощь при сборке черновика: свой concern или тревожное продолжение (отметка модели — только по её ответу)
+    const heavy = cont === 'concern' || assessRisk(story).level === 'concern';
     return buildDraft(chatId, s, { story, source, cycle, gen, refund, contConcern, heavy });
   }
 
