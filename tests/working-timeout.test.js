@@ -536,3 +536,57 @@ test('2б: тревожное продолжение и повторный сб�
   assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
   assert.equal(b.drafts.length, 0, 'модель не вызывалась');
 });
+
+// QA PR 60: пока отправляется блок помощи, новая попытка остановлена или /delete — старое «пришли ещё раз» не уходит.
+function delayedHelpBot(fail) {
+  const sent = [];
+  let failNext = true;
+  let releaseHelp;
+  const helpGate = new Promise((r) => { releaseHelp = r; });
+  let helpSeen = false;
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => {
+        if (failNext && t === TEXT.working) { failNext = false; throw fail(); }
+        if (!helpSeen && HELP.test(String(t))) { helpSeen = true; await helpGate; }
+        sent.push(String(t));
+      },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+  });
+  return { bot, sent, releaseHelp, helpStarted: () => helpSeen };
+}
+const HEAVY = 'Утром я пила чай. Без кофе мне не жить. И без тебя тоже.';
+
+for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Object.assign(new Error('Telegram sendMessage: Bad Gateway'), { status: 502 })]]) {
+  test(`QA PR 60 (${name}): остановка новой попытки во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    await b.bot.handleUpdate({ message: { chat, text: 'Сегодня я хочу умереть.' } }).catch(() => {});
+    b.releaseHelp(); await first;
+    assert.equal(b.bot.sessions.get(chat.id).verdict, 'blocked');
+    assert.ok(!b.sent.includes(TEXT.workingLost), 'старое приглашение не ушло');
+  });
+
+  test(`QA PR 60 (${name}): /delete во время отправки помощи — старого «пришли ещё раз» нет`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    await b.bot.handleUpdate({ message: { chat, text: '/delete' } }).catch(() => {});
+    b.releaseHelp(); await first;
+    assert.ok(!b.sent.includes(TEXT.workingLost), 'старое приглашение не ушло');
+  });
+
+  test(`QA PR 60 (${name}): без новых событий — помощь первой, затем ровно одно приглашение`, async () => {
+    const b = delayedHelpBot(fail);
+    const first = b.bot.handleUpdate({ message: { chat, text: HEAVY } }).catch(() => {});
+    while (!b.helpStarted()) await new Promise((r) => setImmediate(r));
+    b.releaseHelp(); await first;
+    assert.ok(HELP.test(b.sent[0]));
+    assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
+  });
+}
