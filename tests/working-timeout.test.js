@@ -268,7 +268,8 @@ test('после сбоя рассказ хранится целиком (тол
   assert.ok(b.sent.some((t) => HELP.test(t)), 'блок помощи');
   assert.deepEqual(b.drafts, ['и хватит'], 'черновик — только из нового сообщения');
   assert.ok(!JSON.stringify(b.s().episode || {}).includes('Утром'), 'прежний рассказ не в строках ролика');
-  assert.ok(b.s().failedStory, 'тревожное продолжение: прежний рассказ остаётся для модельной проверки');
+  assert.equal(b.s().episode, null, '«и хватит» — мало для титров, черновика нет');
+  assert.equal(b.s().failedStory, null, 'черновика нет — попытка закончена, прежний рассказ стёрт (решение Дмитрия 09.12)');
 });
 
 // ── Критик PR 58: разделители не вытесняют контекст остановки ──
@@ -428,11 +429,14 @@ test('code-review PR 58: тревожное продолжение после с
   await b.say('Утром я пила чай. Отравлюсь шавермой.');
   const more = 'и хватит. Днём я гуляла в парке с собакой. Вечером я читала книгу.';
   await b.say(more);
+  assert.ok(b.s().failedStory, 'до модельной проверки прежний рассказ на месте');
   assert.deepEqual(b.drafts, [more], 'черновик — только из нового сообщения');
   assert.ok(!JSON.stringify(b.s().episode).includes('Утром'), 'прежний рассказ не в строках');
   await b.bot.handleUpdate({ callback_query: { id: 'q', data: `play:${b.s().draftToken}`, message: { chat } } }).catch(() => {});
   assert.ok(checks.length >= 1, 'проверка перед рендером была');
   assert.ok(checks.at(-1).includes(`Отравлюсь шавермой.\n${more}`), 'модель видит связку');
+  assert.equal(b.s().failedStory, null, 'модель проверила — попытка закончена, прежний рассказ стёрт (решение Дмитрия 09.12)');
+  assert.ok(b.s().failedKey, 'ключ остаётся для поздней остановки до срока');
 });
 
 test('code-review PR 58: повторный сбой на тревожном продолжении не теряет прежний рассказ', async () => {
@@ -500,4 +504,27 @@ test('стык PR 59 и PR 58: срочное первое сообщение �
   assert.equal(b.s().failedStory ?? null, null);
   assert.equal(b.n.untake, 0, 'предел не брался');
   assert.equal(b.drafts.length, 0);
+});
+
+test('решение 09.12: повторный сбой не теряет ключ первого рассказа — его поздняя остановка даёт экран помощи', async () => {
+  const sent = [];
+  let working = 0;
+  let release;
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => { if (t === TEXT.working && ++working >= 2) throw timeoutError(); sent.push(String(t)); },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: () => new Promise((r) => { release = () => r({ risk: { level: 'urgent', byModel: true } }); }),
+  });
+  const X = 'Утром я пила чай. Отравлюсь шавермой.';
+  const first = bot.handleUpdate({ message: { chat, text: X } }).catch(() => {});
+  while (!release) await new Promise((r) => setImmediate(r));
+  await bot.handleUpdate({ message: { chat, text: X } }).catch(() => {}); // тот же рассказ, «Монтирую…» по таймауту
+  await bot.handleUpdate({ message: { chat, text: 'и хватит' } }).catch(() => {}); // тревожное продолжение, снова сбой
+  assert.equal(bot.sessions.get(chat.id).failedKey.length, 2, 'ключи обоих несостоявшихся рассказов');
+  release(); await first; // модель по первому поколению: опасно
+  assert.match(sent.at(-1), HELP);
 });

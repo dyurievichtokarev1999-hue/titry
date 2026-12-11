@@ -591,7 +591,7 @@ export function createBot({
   // Тот же рассказ сейчас в работе и не остановлен (для поздней остановки). После неудачного «Монтирую…» рассказа в
   // сессии нет — сверка по его ключу (failedKey), без текста.
   const sameStoryInWork = (s, story) => s.verdict !== 'blocked'
-    && (s.originalStory ? storyKey(s.originalStory) === storyKey(story) : !!s.failedKey && s.failedKey === storyKey(story));
+    && (s.originalStory ? storyKey(s.originalStory) === storyKey(story) : !!s.failedKey?.includes(storyKey(story)));
   // Ключ рассказа: запрет по безопасности привязан к самому рассказу, а не к интерфейсу.
   const storyKey = (story) => crypto.createHash('sha256').update(String(story).toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim()).digest('hex');
   let queue = Promise.resolve();
@@ -643,6 +643,7 @@ export function createBot({
   // cycle — цикл согласия, в котором началось событие (по умолчанию — текущий при вызове, до первого await).
   async function stopForSafety(chatId, s, level, extra = {}, cycle = cycleOf(chatId)) {
     applyStop(s);
+    s.failedStory = null; // попытка закончена (решение Дмитрия 09.12); ключ — для поздней остановки, до срока
     // Экран остановки — до записи в журнал: сбой или зависание журнала не задерживает помощь.
     try { await tg.send(chatId, helpMessage('urgent')); }
     finally { try { await writeMetric(chatId, 'safety', { level, ...extra }, cycle); } catch (e) { logError('metrics', e); } }
@@ -920,7 +921,8 @@ export function createBot({
     const again = Boolean(s.story && s.failedStory);
     s.failedStory = again ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
     if (!again) s.failedAt = Date.now(); // срок — от первого сбоя: повторный его не продлевает
-    s.failedKey = storyKey(s.originalStory || s.story);
+    // ключи всех несостоявшихся рассказов: поздняя остановка первого не теряется при повторном сбое
+    s.failedKey = [...(again ? s.failedKey || [] : []), storyKey(s.originalStory || s.story)];
     s.story = s.originalStory = s.overflow = null;
     if (!e?.status || e.status === 200) await sendSafe(chatId, TEXT.workingLost);
   }
@@ -1003,6 +1005,7 @@ export function createBot({
       s.stage = 'idle';
       return tg.send(chatId, TEXT.renderFail);
     }
+    if (r.insufficient && s.draftId === gen) s.failedStory = null; // черновика нет — попытка закончена (решение 09.12)
     if (r.insufficient) return replyInsufficient(chatId, s, story, gen, current, (r.risk && r.risk.level === 'concern') || Boolean(contConcern), r.code, cycle, r.modelConcern ? undefined : genre, date, Boolean(r.hasNames));
     if (!r.episode) {
       // Остановка важнее всего, даже если ответ устарел: рассказ запоминается как запрещённый.
@@ -1126,6 +1129,8 @@ export function createBot({
     const text = `${s.failedStory ? `${continuationContext(s.failedStory, joinEdits(story))}` : joinEdits(story)}\n${episodeToText(ep)}`;
     const g = await track(chatId, gate.verify(s.scope, original, ep, text));
     if (!alive(chatId, s) || s.draftId !== gen) return; // удалённая или заменённая сессия не оживает
+    // модель прежний рассказ увидела — попытка закончена, текст больше не нужен (решение Дмитрия 09.12)
+    if (g.ok) s.failedStory = null;
     if (g.kind === 'safety') return stopForSafety(chatId, s, 'urgent', { at: 'check', byModel: !!g.byModel }, cycle);
     if (g.busy) {
       // Места для проверки нет (Б6 п. 2): модель рассказ не видела — ролика нет при любом локальном уровне.
