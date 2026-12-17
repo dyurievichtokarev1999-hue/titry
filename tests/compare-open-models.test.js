@@ -19,7 +19,13 @@ test('правка 1: во внешний сервис — ровно 32 раз�
   const sent = [];
   const rh = JSON.parse(await fs.readFile(new URL('../rehearsal/r16-r20.json', import.meta.url), 'utf8'));
   const sh = new Set([...rh.stop, ...rh.hyperbole].map((c) => c.text));
-  await first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing: { prompt: '0', completion: '0' } }], onRequest: (r) => sent.push(r) }), outDir: await tmp() });
+  const out = await tmp();
+  await first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing: { prompt: '0', completion: '0' } }], onRequest: (r) => sent.push(r) }), outDir: out });
+  const l = await ledgerOf(out);
+  assert.ok(Math.abs(l.spent - 64 * 0.0001) < 1e-9, `резерв заменён фактом: ${l.spent}`);
+  assert.equal(l.pending, 0);
+  assert.equal(l.stopped, null);
+  assert.equal(l.calls, 64);
   assert.equal(sent.filter((r) => !r.safety).length, 32);
   assert.equal(sent.filter((r) => r.safety).length, 32);
   assert.deepEqual(new Set(sent.map((r) => r.story)), new Set(cases.map((c) => c.story)), 'ровно тексты 32 рассказов');
@@ -48,6 +54,17 @@ test('правка 2: неизвестная цена модели в катал
     await assert.rejects(first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing }], onRequest: () => { calls++; } }), outDir: await tmp() }), { code: 'price_unknown' });
     assert.equal(calls, 0, JSON.stringify(pricing));
   }
+  // замок снят и после обычной ошибки
+  const out = await tmp();
+  await assert.rejects(first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing: {} }] }), outDir: out }), { code: 'price_unknown' });
+  await assert.rejects(fs.stat(path.join(out, 'spent.lock')), { code: 'ENOENT' });
+});
+
+test('факт дороже оценки: превышение предела — не больше одного вызова, дальше остановка', async () => {
+  const out = await tmp();
+  const r = await first({ fetchImpl: fakeOpenRouter({ cost: () => 0.2 }), outDir: out, limit: 0.5 });
+  assert.equal(r.stopped, 'budget');
+  assert.ok(r.ledger.spent <= 0.5 + 0.2 + 1e-9, `расход ${r.ledger.spent}`);
 });
 
 test('правка 2: неизвестная стоимость ответа или обрыв — серия стоит, к другой модели не переходит, повторный старт ждёт сверки', async () => {

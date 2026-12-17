@@ -13,7 +13,10 @@
 // Тексты ответов — в data/compare/ (папка в .gitignore), только для слепой оценки Критиком продукта.
 //
 // Ключ: только сетевой секрет среды для openrouter.ai (подставляет прокси) или OPENROUTER_API_KEY. В код и логи не
-// попадает. Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
+// попадает. Настоящий потолок — лимит расходов на самом ключе OpenRouter (не выше 2 $); учёт в скрипте — ранняя остановка.
+// Сверка после остановки reconcile: в data/compare/spent.json вписать spent = расход по панели OpenRouter, pending: 0,
+// stopped: null. Файл не удалять: --new-ledger начинает учёт с нуля и нужен только для самого первого запуска.
+// Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +25,6 @@ import { draftWithClaude, modelSafetyCheck } from '../server/draft.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const API = 'https://openrouter.ai/api/v1';
-export const HARD_CAP = 2;
 export const LIMIT_MAX = 1.9; // запас до потолка: оценка вызова может быть ниже факта
 // Решение Дмитрия 17.12: только эти вымышленные рассказы.
 export const ALLOWED = [
@@ -132,6 +134,7 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
     // резерв до отправки: при обрыве, Ctrl-C или падении он остаётся в учёте, и следующий запуск ждёт сверки
     ledger.spent += est;
     ledger.pending = est;
+    ledger.stopped = 'in_flight'; // и при нулевой оценке след вызова остаётся до ответа
     await saveLedger(ledgerFile, ledger);
     const body = {
       model: model.id,
@@ -161,6 +164,7 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
     if (cost === null) { ledger.stopped = 'cost_unknown'; await saveLedger(ledgerFile, ledger); throw new Stop('cost_unknown'); }
     ledger.spent += cost - ledger.pending;
     ledger.pending = 0;
+    ledger.stopped = null;
     ledger.maxCost = Math.max(ledger.maxCost, cost);
     await saveLedger(ledgerFile, ledger);
     onCall?.({ ms, cost });
