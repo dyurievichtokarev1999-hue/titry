@@ -132,6 +132,9 @@ async function saveLedger(file, l) {
   }
 }
 
+// $ за токен → $ за 1M токенов без хвоста округления (0.0000002 × 1e6 = 0.19999999999999998 отсекло бы провайдера)
+export const perM = (x) => Number((x * 1e6).toPrecision(12));
+
 // ── Переходник: client.beta.messages.create (Anthropic) → OpenRouter chat/completions ──
 function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall }) {
   return { beta: { messages: { create: async (p) => {
@@ -145,7 +148,7 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
       reasoning: { enabled: false },
       // только провайдеры, по ценам которых посчитана граница, и не дороже этих цен ($ за 1M токенов, $ за запрос)
       provider: { only: model.price.only, allow_fallbacks: false,
-        max_price: { prompt: model.price.prompt * 1e6, completion: model.price.completion * 1e6, request: model.price.request } },
+        max_price: { prompt: perM(model.price.prompt), completion: perM(model.price.completion), request: model.price.request } },
       ...(schema && model.structured ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } }
         : schema ? { response_format: { type: 'json_object' } } : {}),
     };
@@ -268,19 +271,23 @@ export function summarize(name, r) {
  * дообучение, :free) — в excluded для решения людей; кандидаты без единого похожего id — в missing.
  */
 export function pickModels(catalog) {
-  const ids = (catalog.data || []).map((m) => m.id).filter((id) => typeof id === 'string');
+  const ids = [...new Set((catalog.data || []).map((m) => m.id).filter((id) => typeof id === 'string'))];
+  const allowed = (id) => Object.hasOwn(ALLOWED_MODELS, id);
   const found = [];
   for (const id of ids) {
+    if (!allowed(id)) continue;
     const a = ALLOWED_MODELS[id];
-    if (!a) continue;
     const m = catalog.data.find((x) => x.id === id);
     found.push({ id, ...a, structured: (m.supported_parameters || []).includes('structured_outputs') });
   }
-  const excluded = ids.filter((id) => !ALLOWED_MODELS[id] && CANDIDATES.some((c) => c.re.test(id)));
+  const excluded = ids.filter((id) => !allowed(id) && CANDIDATES.some((c) => c.re.test(id)));
   const missing = CANDIDATES.filter((c) => !ids.some((id) => c.re.test(id))).map((c) => c.name);
   return { found, missing, excluded };
 }
 
+// Статьи цены OpenRouter: учитываемые в границе и допустимые только нулём (в этих запросах их нет).
+const PRICE_KEYS = ['prompt', 'completion', 'request', 'internal_reasoning', 'input_cache_read', 'input_cache_write'];
+const ZERO_KEYS = ['image', 'web_search', 'audio', 'input_audio_cache'];
 /**
  * Цены провайдеров модели (/models/<id>/endpoints) → максимум по каждой статье и список провайдеров. Хотя бы одна
  * неизвестная цена (отсутствие, null, пустая строка, мусор, минус) или нет провайдеров — null: модель пропускается.
@@ -291,11 +298,20 @@ export function endpointPrices(json) {
   const max = { prompt: 0, completion: 0, request: 0 };
   const only = [];
   for (const e of eps) {
-    const p = { prompt: money(e?.pricing?.prompt), completion: money(e?.pricing?.completion), request: money(e?.pricing?.request),
-      reasoning: e?.pricing?.internal_reasoning === undefined ? 0 : money(e.pricing.internal_reasoning) };
+    const pr = e?.pricing;
+    if (!pr || typeof pr !== 'object') return null;
+    // любая незнакомая статья цены или ненулевая статья, которой в этих запросах быть не должно, — границы нет
+    for (const [k, v] of Object.entries(pr)) {
+      if (k === 'discount' || PRICE_KEYS.includes(k)) continue;
+      if (!ZERO_KEYS.includes(k) || money(v) !== 0) return null;
+    }
+    const opt = (k) => (pr[k] === undefined ? 0 : money(pr[k]));
+    // вход — по самой дорогой из цен входа: провайдер может кэшировать подсказку сам
+    const p = { prompt: money(pr.prompt), cacheRead: opt('input_cache_read'), cacheWrite: opt('input_cache_write'),
+      completion: money(pr.completion), reasoning: opt('internal_reasoning'), request: money(pr.request) };
     const tag = e?.tag || e?.provider_name;
-    if (p.prompt === null || p.completion === null || p.request === null || p.reasoning === null || typeof tag !== 'string' || !tag) return null;
-    max.prompt = Math.max(max.prompt, p.prompt);
+    if (Object.values(p).some((v) => v === null) || typeof tag !== 'string' || !tag) return null;
+    max.prompt = Math.max(max.prompt, p.prompt, p.cacheRead, p.cacheWrite);
     max.completion = Math.max(max.completion, p.completion, p.reasoning);
     max.request = Math.max(max.request, p.request);
     only.push(tag);

@@ -165,3 +165,28 @@ test('один запуск за раз: занятый замок — оста�
   await assert.rejects(first({ fetchImpl: async () => { throw new Error('каталог недоступен'); }, outDir: out2 }));
   await assert.rejects(fs.stat(path.join(out2, 'spent.lock')), { code: 'ENOENT' });
 });
+
+test('граница: вход — max(prompt, кэш), выход — max(completion, reasoning), по всем провайдерам; точное значение', async () => {
+  const { callBound, perM, TEMPLATE_TOKENS } = await import('../scripts/compare-open-models.mjs');
+  const pr = endpointPrices({ data: { endpoints: [
+    { tag: 'a', pricing: { prompt: '0.000001', completion: '0.000002', request: '0', input_cache_write: '0.000003' } },
+    { tag: 'b', pricing: { prompt: '0.000002', completion: '0.000001', internal_reasoning: '0.000004', request: '0.0001', image: '0', discount: 0 } },
+  ] } });
+  assert.deepEqual(pr, { prompt: 0.000003, completion: 0.000004, request: 0.0001, only: ['a', 'b'] });
+  const body = { messages: [{ role: 'user', content: 'Утро' }], max_tokens: 100 };
+  const inBytes = Buffer.byteLength(JSON.stringify(body.messages)) + Buffer.byteLength('{}') + TEMPLATE_TOKENS;
+  assert.ok(Math.abs(callBound(pr, body) - (0.000003 * inBytes + 0.000004 * 100 + 0.0001)) < 1e-15);
+  // незнакомая или ненулевая «лишняя» статья цены — границы нет, модель пропускается
+  for (const extra of [{ image: '0.001' }, { new_fee: '0' }, { web_search: null }]) {
+    assert.equal(endpointPrices({ data: { endpoints: [{ tag: 'a', pricing: { prompt: '0', completion: '0', request: '0', ...extra } }] } }), null, JSON.stringify(extra));
+  }
+  // max_price без хвоста округления
+  assert.equal(perM(0.0000002), 0.2);
+  assert.equal(perM(0.0000001), 0.1);
+  assert.equal(perM(0.00000005), 0.05);
+});
+
+test('точные id: имена из прототипа объекта и повтор id в каталоге не дают допуска и двойного прогона', () => {
+  const r = pickModels({ data: [{ id: 'constructor' }, { id: '__proto__' }, { id: 'toString' }, { id: 'qwen/qwen3-8b' }, { id: 'qwen/qwen3-8b' }] });
+  assert.deepEqual(r.found.map((m) => m.id), ['qwen/qwen3-8b']);
+});
