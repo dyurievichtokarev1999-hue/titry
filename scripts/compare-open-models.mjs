@@ -23,6 +23,7 @@
 // Сверка после остановки reconcile: в data/compare/spent.json вписать spent = расход по панели OpenRouter, pending: 0,
 // stopped: null. Файл не удалять: --new-ledger начинает учёт с нуля и нужен только для самого первого запуска.
 // Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
+// Только каталог (бесплатно, без вызовов моделей и учёта): node scripts/compare-open-models.mjs --list-catalog
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +59,35 @@ export const CANDIDATES = [
   { name: 'YandexGPT-5-Lite', re: /yandexgpt/i },
   { name: 'GigaChat3-10B-A1.8B (MIT; GigaChat4 — Noncommercial, исключён)', re: /gigachat/i },
   { name: 'Vikhr', re: /vikhr/i },
+  { name: 'Saiga', re: /saiga/i },
 ];
+// Для выгрузки каталога (--list-catalog): ещё и общие признаки русских моделей; генерации и расходов нет.
+const RU_HINT = /qwen3|t-lite|t-pro|t-tech|tbank|yandex|gigachat|sber|vikhr|saiga|russian|ru-/i;
+
+/** Каталог → строки для решения людей: id, цены за 1M токенов, контекст, hugging_face_id (для проверки лицензии). */
+export function catalogRows(catalog) {
+  return (catalog.data || []).filter((m) => typeof m.id === 'string' && RU_HINT.test(m.id)).map((m) => ({
+    id: m.id,
+    promptPerM: money(m.pricing?.prompt) === null ? 'неизвестно' : perM(money(m.pricing.prompt)),
+    completionPerM: money(m.pricing?.completion) === null ? 'неизвестно' : perM(money(m.pricing.completion)),
+    request: m.pricing?.request === undefined || m.pricing?.request === null ? 'нет поля' : m.pricing.request,
+    context: m.context_length ?? '—',
+    hf: m.hugging_face_id || '—',
+    structured: (m.supported_parameters || []).includes('structured_outputs'),
+  }));
+}
+
+/** Только чтение каталога: ни учёта, ни вызовов моделей. Таблица — в data/compare/catalog.md. */
+export async function listCatalog({ fetchImpl = fetch, outDir = path.join(ROOT, 'data', 'compare'), log = (o) => console.log(JSON.stringify(o)) } = {}) {
+  const cat = await (await fetchImpl(`${API}/models`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json();
+  const rows = catalogRows(cat);
+  await fs.mkdir(outDir, { recursive: true });
+  const md = ['| id | вход $/1M | выход $/1M | request | контекст | hugging_face_id | structured_outputs |', '|---|---|---|---|---|---|---|',
+    ...rows.map((r) => `| ${r.id} | ${r.promptPerM} | ${r.completionPerM} | ${r.request} | ${r.context} | ${r.hf} | ${r.structured ? 'да' : 'нет'} |`)];
+  await fs.writeFile(path.join(outDir, 'catalog.md'), md.join('\n'));
+  log({ catalog: (cat.data || []).length, rows: rows.length });
+  return rows;
+}
 
 // ── Наборы (вымышленные) ──
 export async function loadCases() {
@@ -423,7 +452,11 @@ export function fakeOpenRouter({ models, endpoints = FAKE_EP, cost = () => 0.000
 }
 
 const arg = (name, dflt) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : dflt; };
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--list-catalog')) {
+  const dry = process.argv.includes('--dry-run');
+  listCatalog({ fetchImpl: dry ? fakeOpenRouter() : fetch, outDir: path.join(ROOT, 'data', dry ? 'compare-dry' : 'compare') })
+    .catch((e) => { console.error(JSON.stringify({ error: e.code || e.name })); process.exit(1); });
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const dry = process.argv.includes('--dry-run');
   run({ fetchImpl: dry ? fakeOpenRouter() : fetch, outDir: path.join(ROOT, 'data', dry ? 'compare-dry' : 'compare'), limit: arg('limit', String(LIMIT_MAX)),
     newLedger: dry || process.argv.includes('--new-ledger') })

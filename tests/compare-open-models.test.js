@@ -190,3 +190,18 @@ test('точные id: имена из прототипа объекта и по
   const r = pickModels({ data: [{ id: 'constructor' }, { id: '__proto__' }, { id: 'toString' }, { id: 'qwen/qwen3-8b' }, { id: 'qwen/qwen3-8b' }] });
   assert.deepEqual(r.found.map((m) => m.id), ['qwen/qwen3-8b']);
 });
+
+test('выгрузка каталога: только чтение /models — ни вызовов моделей, ни учёта; русские и Qwen3 в списке', async () => {
+  const { listCatalog } = await import('../scripts/compare-open-models.mjs');
+  const urls = [];
+  const out = await tmp();
+  const data = [{ id: 'qwen/qwen3-8b', pricing: { prompt: '0.0000002', completion: '0.0000006' }, context_length: 40960 },
+    { id: 'demo/saiga-x', pricing: {} }, { id: 'openai/gpt-x', pricing: { prompt: '0', completion: '0' } }];
+  const base = fakeOpenRouter({ models: data });
+  const rows = await listCatalog({ fetchImpl: (u, i) => { urls.push(String(u)); return base(u, i); }, outDir: out, log: quiet });
+  assert.deepEqual(urls.map((u) => u.split('/').pop()), ['models']);
+  assert.deepEqual(rows.map((r) => r.id), ['qwen/qwen3-8b', 'demo/saiga-x']);
+  assert.equal(rows[0].promptPerM, 0.2);
+  assert.equal(rows[1].request, 'нет поля');
+  await assert.rejects(fs.stat(path.join(out, 'spent.json')), { code: 'ENOENT' });
+});
