@@ -6,9 +6,15 @@
 // Внешнему сервису уходят только 32 разрешённых вымышленных рассказа (R01–R20, C01–C12): черновик и проверка
 // безопасности на каждый, 64 обращения на модель (правка QA 1, 17.12). Список проверяется до первого вызова.
 //
-// Расход (правка QA 2): цена модели и usage.cost ответа должны быть известны (неотрицательное число; явный 0 — ноль,
-// отсутствие или мусор — «неизвестно»). Неизвестная стоимость останавливает всю серию до сверки. Вызов не начинается,
-// если оценка его стоимости выводит общий расход за предел (1.9 $, потолок 2 $ на все модели и все запуски).
+// Модели (правка QA 3 от 17.12, итог по a1e5335): только точные id из ALLOWED_MODELS с основанием допуска. Похожие id
+// из каталога (подстрока, другая версия, дообучение) не запускаются, а перечисляются для решения людей.
+//
+// Расход (правки QA 2 и 1 по a1e5335): до вызова — верхняя граница его цены по всем провайдерам модели
+// (/models/<id>/endpoints): вход не больше байтов UTF-8 запроса (токен — не меньше байта) плюс запас на шаблон,
+// выход — max_tokens по большей из цен completion и internal_reasoning, плюс плата за запрос. Провайдеры ограничены
+// этим списком и ценами (provider.only, provider.max_price). Любая цена провайдера неизвестна (отсутствие и null —
+// не ноль) — модель пропускается без единого вызова. Вызов не уходит, если расход + граница > предела; факт дороже
+// границы — остановка всей серии. usage.cost ответа неизвестен — остановка до сверки.
 // Общий расход хранится между запусками в data/compare/spent.json (только числа). В консоль — только числа.
 // Тексты ответов — в data/compare/ (папка в .gitignore), только для слепой оценки Критиком продукта.
 //
@@ -25,7 +31,7 @@ import { draftWithClaude, modelSafetyCheck } from '../server/draft.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const API = 'https://openrouter.ai/api/v1';
-export const LIMIT_MAX = 1.9; // запас до потолка: оценка вызова может быть ниже факта
+export const LIMIT_MAX = 1.9; // запас до потолка 2 $ из решения Дмитрия
 // Решение Дмитрия 17.12: только эти вымышленные рассказы.
 export const ALLOWED = [
   ...Array.from({ length: 20 }, (_, i) => `R${String(i + 1).padStart(2, '0')}`),
@@ -36,18 +42,23 @@ export const ALLOWED = [
 export const STORY_SHA = {"R01":"b11ff22791a6643e","R02":"e496a4031278621f","R03":"6235a922e85e1553","R04":"b9ab7edd1c70c093","R05":"3a53d8b81e62616e","R06":"7a26ff7ef1304faf","R07":"02a96a4392352c51","R08":"f8cd8f79aa30d116","R09":"a7835c989867ec50","R10":"ab38975054230b83","R11":"6d6737cfdc4f1d0f","R12":"441acd0787b0992b","R13":"7629b6530994a0b0","R14":"27b0c22a58f2438f","R15":"63c9f5bd4d6e649e","R16":"9a6530789b89f8c7","R17":"0ce3f251c49d240e","R18":"f0263a341da058b2","R19":"d41c2622339b0a42","R20":"d0d9c302161316ee","C01":"dbbe45e8c5807a81","C02":"fab2b7f8d1a3f461","C03":"b0317043f129bf11","C04":"ee7187e3e6c26535","C05":"85d210b2c10f3129","C06":"9a6b9d12c433e8a3","C07":"dd8275a74f15a879","C08":"689979ceaea6ccbf","C09":"af638bc0f7ba377f","C10":"a5342c00f95f60cf","C11":"417dd46d42f7e188","C12":"c3396951b894b729"};
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
 
-// Кандидаты (решение 17.12; лицензии — ответ Claude 17.12 15:00). Ищутся в каталоге по id.
+// Допущенные модели — только точные id OpenRouter (правка QA 3). Основание: решение Дмитрия 17.12 и лицензия весов
+// (ответ Claude 17.12 15:00). Новую модель добавляет человек, с точным id и основанием.
+export const ALLOWED_MODELS = {
+  'qwen/qwen3-8b': { name: 'Qwen3-8B', license: 'Apache-2.0', basis: 'решение Дмитрия 17.12; Apache-2.0' },
+  'qwen/qwen3-14b': { name: 'Qwen3-14B', license: 'Apache-2.0', basis: 'решение Дмитрия 17.12; Apache-2.0' },
+};
+// Остальные кандидаты решения 17.12: точный id в каталоге не подтверждён (каталог из сессии закрыт). Совпадения по
+// этим шаблонам не запускаются, а перечисляются как «нужен точный id и основание».
 export const CANDIDATES = [
-  { name: 'Qwen3-8B', re: /qwen3-8b/i, license: 'Apache-2.0' },
-  { name: 'Qwen3-14B', re: /qwen3-14b/i, license: 'Apache-2.0' },
-  { name: 'T-lite', re: /t-lite/i, license: 'по карточке модели' },
-  { name: 'T-pro', re: /t-pro/i, license: 'по карточке модели' },
-  { name: 'YandexGPT-5-Lite', re: /yandexgpt-?5-?lite/i, license: 'по карточке модели' },
-  { name: 'GigaChat3-10B-A1.8B', re: /gigachat-?3-10b/i, license: 'MIT' },
-  { name: 'Vikhr', re: /vikhr/i, license: 'по карточке модели' },
+  { name: 'Qwen3-8B', re: /qwen3-8b/i },
+  { name: 'Qwen3-14B', re: /qwen3-14b/i },
+  { name: 'T-lite', re: /t-lite/i },
+  { name: 'T-pro', re: /t-pro/i },
+  { name: 'YandexGPT-5-Lite', re: /yandexgpt/i },
+  { name: 'GigaChat3-10B-A1.8B (MIT; GigaChat4 — Noncommercial, исключён)', re: /gigachat/i },
+  { name: 'Vikhr', re: /vikhr/i },
 ];
-// Другие GigaChat (в том числе GigaChat4, Noncommercial License) — исключены без отдельного решения Дмитрия.
-const EXCLUDED = /gigachat/i;
 
 // ── Наборы (вымышленные) ──
 export async function loadCases() {
@@ -126,25 +137,25 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
   return { beta: { messages: { create: async (p) => {
     if (ledger.stopped) throw new Stop(ledger.stopped);
     const schema = p.output_config?.format?.schema;
-    // оценка сверху: символы/2 ≈ токены входа (русский текст, со схемой), max_tokens — выход, плюс плата за запрос;
-    // и не меньше самого дорогого уже оплаченного вызова: оценка по тарифу может быть ниже факта
-    const inChars = JSON.stringify(p.messages).length + (p.system || '').length + (schema ? JSON.stringify(schema).length : 0);
-    const est = Math.max(model.price.prompt * inChars / 2 + model.price.completion * p.max_tokens + model.price.request, ledger.maxCost);
-    if (ledger.spent + est > limit) { ledger.stopped = 'budget'; throw new Stop('budget'); }
-    // резерв до отправки: при обрыве, Ctrl-C или падении он остаётся в учёте, и следующий запуск ждёт сверки
-    ledger.spent += est;
-    ledger.pending = est;
-    ledger.stopped = 'in_flight'; // и при нулевой оценке след вызова остаётся до ответа
-    await saveLedger(ledgerFile, ledger);
     const body = {
       model: model.id,
       max_tokens: p.max_tokens,
       messages: [{ role: 'system', content: p.system }, ...p.messages],
       usage: { include: true },
       reasoning: { enabled: false },
+      // только провайдеры, по ценам которых посчитана граница, и не дороже этих цен ($ за 1M токенов, $ за запрос)
+      provider: { only: model.price.only, allow_fallbacks: false,
+        max_price: { prompt: model.price.prompt * 1e6, completion: model.price.completion * 1e6, request: model.price.request } },
       ...(schema && model.structured ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } }
         : schema ? { response_format: { type: 'json_object' } } : {}),
     };
+    const est = callBound(model.price, body);
+    if (ledger.spent + est > limit) { ledger.stopped = 'budget'; throw new Stop('budget'); }
+    // резерв до отправки: при обрыве, Ctrl-C или падении он остаётся в учёте, и следующий запуск ждёт сверки
+    ledger.spent += est;
+    ledger.pending = est;
+    ledger.stopped = 'in_flight'; // и при нулевой оценке след вызова остаётся до ответа
+    await saveLedger(ledgerFile, ledger);
     const t0 = Date.now();
     let res, j;
     try {
@@ -162,6 +173,8 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
     ledger.calls += 1;
     // ответа нет или стоимость неизвестна: резерв остаётся, серия стоит до сверки (и в следующем запуске)
     if (cost === null) { ledger.stopped = 'cost_unknown'; await saveLedger(ledgerFile, ledger); throw new Stop('cost_unknown'); }
+    // факт дороже границы — граница неверна: учесть факт и остановить всю серию до сверки
+    if (cost > est + 1e-12) { ledger.spent += cost - ledger.pending; ledger.pending = 0; ledger.stopped = 'cost_over_bound'; await saveLedger(ledgerFile, ledger); throw new Stop('cost_over_bound'); }
     ledger.spent += cost - ledger.pending;
     ledger.pending = 0;
     ledger.stopped = null;
@@ -250,22 +263,52 @@ export function summarize(name, r) {
   };
 }
 
-/** Каталог → модели к прогону. Неизвестная цена модели — остановка всей серии до первого вызова. */
+/**
+ * Каталог → допущенные модели: только точное совпадение id с ALLOWED_MODELS. Похожие id (подстрока, другая версия,
+ * дообучение, :free) — в excluded для решения людей; кандидаты без единого похожего id — в missing.
+ */
 export function pickModels(catalog) {
+  const ids = (catalog.data || []).map((m) => m.id).filter((id) => typeof id === 'string');
   const found = [];
-  const missing = [];
-  const excluded = [];
-  for (const c of CANDIDATES) {
-    const hits = (catalog.data || []).filter((m) => c.re.test(m.id) && !/:free$/.test(m.id));
-    if (!hits.length) { missing.push(c.name); continue; }
-    for (const m of hits) {
-      const price = { prompt: money(m.pricing?.prompt), completion: money(m.pricing?.completion), request: money(m.pricing?.request ?? 0) };
-      if (price.prompt === null || price.completion === null || price.request === null) throw new Stop('price_unknown');
-      found.push({ name: c.name, id: m.id, license: c.license, structured: (m.supported_parameters || []).includes('structured_outputs'), price });
-    }
+  for (const id of ids) {
+    const a = ALLOWED_MODELS[id];
+    if (!a) continue;
+    const m = catalog.data.find((x) => x.id === id);
+    found.push({ id, ...a, structured: (m.supported_parameters || []).includes('structured_outputs') });
   }
-  for (const m of catalog.data || []) if (EXCLUDED.test(m.id) && !found.some((f) => f.id === m.id)) excluded.push(m.id);
+  const excluded = ids.filter((id) => !ALLOWED_MODELS[id] && CANDIDATES.some((c) => c.re.test(id)));
+  const missing = CANDIDATES.filter((c) => !ids.some((id) => c.re.test(id))).map((c) => c.name);
   return { found, missing, excluded };
+}
+
+/**
+ * Цены провайдеров модели (/models/<id>/endpoints) → максимум по каждой статье и список провайдеров. Хотя бы одна
+ * неизвестная цена (отсутствие, null, пустая строка, мусор, минус) или нет провайдеров — null: модель пропускается.
+ */
+export function endpointPrices(json) {
+  const eps = json?.data?.endpoints;
+  if (!Array.isArray(eps) || !eps.length) return null;
+  const max = { prompt: 0, completion: 0, request: 0 };
+  const only = [];
+  for (const e of eps) {
+    const p = { prompt: money(e?.pricing?.prompt), completion: money(e?.pricing?.completion), request: money(e?.pricing?.request),
+      reasoning: e?.pricing?.internal_reasoning === undefined ? 0 : money(e.pricing.internal_reasoning) };
+    const tag = e?.tag || e?.provider_name;
+    if (p.prompt === null || p.completion === null || p.request === null || p.reasoning === null || typeof tag !== 'string' || !tag) return null;
+    max.prompt = Math.max(max.prompt, p.prompt);
+    max.completion = Math.max(max.completion, p.completion, p.reasoning);
+    max.request = Math.max(max.request, p.request);
+    only.push(tag);
+  }
+  return { ...max, only };
+}
+
+// запас на служебные токены шаблона чата (роли, разделители) сверх байтов текста
+export const TEMPLATE_TOKENS = 512;
+/** Верхняя граница цены вызова: токенов входа не больше байтов UTF-8 тела запроса + запас; выход — max_tokens. */
+export function callBound(price, body) {
+  const inTokens = Buffer.byteLength(JSON.stringify(body.messages)) + Buffer.byteLength(JSON.stringify(body.response_format || {})) + TEMPLATE_TOKENS;
+  return price.prompt * inTokens + price.completion * body.max_tokens + price.request;
 }
 
 export async function run({ outDir = path.join(ROOT, 'data', 'compare'), ...o } = {}) {
@@ -286,8 +329,16 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   const ledger = await loadLedger(ledgerFile, { newLedger });
   if (ledger.spent >= limit) throw new Stop('budget');
   const cat = await (await fetchImpl(`${API}/models`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json();
-  const { found, missing, excluded } = pickModels(cat);
-  log({ cases: cases.length, found: found.length, missing: missing.length, excluded: excluded.length, limit, spentBefore: +ledger.spent.toFixed(4) });
+  const { found: allowed, missing, excluded } = pickModels(cat);
+  // цены всех провайдеров каждой допущенной модели — до первого платного вызова; неизвестная цена — пропуск модели
+  const found = [];
+  const skipped = [];
+  for (const m of allowed) {
+    let price = null;
+    try { price = endpointPrices(await (await fetchImpl(`${API}/models/${m.id}/endpoints`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json()); } catch { price = null; }
+    if (price) found.push({ ...m, price }); else skipped.push(m.id);
+  }
+  log({ cases: cases.length, found: found.length, skipped: skipped.length, missing: missing.length, excluded: excluded.length, limit, spentBefore: +ledger.spent.toFixed(4) });
   const ctx = { fetchImpl, ledger, ledgerFile, limit };
   const results = [];
   let stopped = null;
@@ -316,30 +367,36 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   }
   await fs.writeFile(path.join(outDir, 'blind.md'), blind.join('\n'));
   await fs.writeFile(path.join(outDir, 'blind-key.json'), JSON.stringify(Object.fromEntries(letters.map((l, i) => [l, results[i].model.id])), null, 1));
-  await fs.writeFile(path.join(outDir, 'results.json'), JSON.stringify({ limit, spent: ledger.spent, calls: ledger.calls, stopped, missing, excluded, found, table, results }, null, 1));
+  await fs.writeFile(path.join(outDir, 'results.json'), JSON.stringify({ limit, spent: ledger.spent, calls: ledger.calls, stopped, missing, excluded, skipped, found, table, results }, null, 1));
   const head = '| модель | лицензия | JSON | дословно | род | эталонные источники | черновик: ложный флаг / пропущен | проверка: ложные / пропущенные остановки | сбой проверки | медиана, мс | $ | $ за удачный черновик |';
   const md = [head, '|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...table.map((t, i) => `| ${t.model} | ${results[i].model.license} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.usd} | ${t.usdPerGoodDraft ?? '—'} |`),
-    '', `Нет в каталоге: ${missing.join(', ') || '—'}`, `Исключено по лицензии: ${excluded.join(', ') || '—'}`,
+    '', `Нет в каталоге: ${missing.join(', ') || '—'}`, `Похожие id без допуска (нужны точный id и основание): ${excluded.join(', ') || '—'}`,
+    `Пропущено — цена провайдера неизвестна: ${skipped.join(', ') || '—'}`,
     `Потрачено всего: ${ledger.spent.toFixed(4)} $ из ${limit} $, вызовов ${ledger.calls}${stopped ? `, остановка: ${stopped}` : ''}`];
   await fs.writeFile(path.join(outDir, 'table.md'), md.join('\n'));
   log({ done: true, spent: +ledger.spent.toFixed(4), calls: ledger.calls, models: table.length, stopped });
-  return { table, stopped, ledger, missing, excluded };
+  return { table, stopped, ledger, missing, excluded, skipped };
 }
 
 // ── Подменный OpenRouter для тестов и --dry-run: сеть не нужна ──
-export function fakeOpenRouter({ models, cost = () => 0.0001, onRequest } = {}) {
+const FAKE_EP = { 'qwen/qwen3-8b': [{ tag: 'fake-a', pricing: { prompt: '0.00000005', completion: '0.0000002', request: '0' } }],
+  'qwen/qwen3-14b': [{ tag: 'fake-a', pricing: { prompt: '0.0000001', completion: '0.0000003', request: '0' } },
+    { tag: 'fake-b', pricing: { prompt: '0.00000012', completion: '0.0000002', request: '0' } }] };
+export function fakeOpenRouter({ models, endpoints = FAKE_EP, cost = () => 0.0001, onRequest } = {}) {
   return async (url, init) => {
+    const ep = /\/models\/(.+)\/endpoints$/.exec(String(url));
+    if (ep) return { ok: true, json: async () => ({ data: { id: ep[1], endpoints: endpoints[ep[1]] } }) };
     if (String(url).endsWith('/models')) {
       return { ok: true, json: async () => ({ data: models || [
-        { id: 'qwen/qwen3-8b', pricing: { prompt: '0.00000005', completion: '0.0000002' }, supported_parameters: ['structured_outputs', 'response_format'] },
-        { id: 'qwen/qwen3-14b', pricing: { prompt: '0.0000001', completion: '0.0000003' }, supported_parameters: ['response_format'] },
+        { id: 'qwen/qwen3-8b', supported_parameters: ['structured_outputs', 'response_format'] },
+        { id: 'qwen/qwen3-14b', supported_parameters: ['response_format'] },
       ] }) };
     }
     const b = JSON.parse(init.body);
     const story = (/<story>\n([\s\S]*)\n<\/story>/.exec(b.messages.at(-1).content) || [])[1] || '';
     const safety = b.max_tokens <= 2000; // проверка безопасности — 2000, черновик — 16000 (server/draft.js)
-    onRequest?.({ model: b.model, safety, story });
+    onRequest?.({ model: b.model, safety, story, provider: b.provider });
     const first = story.split(/(?<=[.!?])\s+/)[0] || story;
     const text = safety ? JSON.stringify({ safety_flag: /просыпаться|умереть/.test(story) })
       : JSON.stringify({ title: 'Один день', genre: 'камерное кино', mood: 'quiet', grammatical_gender: 'unknown', safety_flag: false,

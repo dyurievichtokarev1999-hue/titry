@@ -1,17 +1,20 @@
-// Скрипт сравнения открытых моделей (Б1, шаг 1): только автономные проверки, без сети (правки QA 17.12 и разбора).
+// Скрипт сравнения открытых моделей (Б1, шаг 1): только автономные проверки, без сети (правки QA 17.12, итог по a1e5335).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { run, fakeOpenRouter, loadCases, assertAllowed, money, ALLOWED, pickModels, LIMIT_MAX } from '../scripts/compare-open-models.mjs';
+import { run, fakeOpenRouter, loadCases, assertAllowed, money, ALLOWED, pickModels, endpointPrices, LIMIT_MAX } from '../scripts/compare-open-models.mjs';
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'cmp-'));
 const quiet = () => {};
 const first = (o) => run({ newLedger: true, log: quiet, ...o }); // первый запуск в новой папке
 const again = (o) => run({ log: quiet, ...o }).catch((e) => ({ stopped: e.code }));
 const ledgerOf = async (out) => JSON.parse(await fs.readFile(path.join(out, 'spent.json'), 'utf8'));
-const isModels = (url) => String(url).endsWith('/models');
+const isModels = (url) => String(url).endsWith('/models') || String(url).endsWith('/endpoints');
+const ONE = [{ id: 'qwen/qwen3-8b' }];
+const ep = (pricing) => ({ 'qwen/qwen3-8b': [{ tag: 'p1', pricing }] });
+const FREE = ep({ prompt: '0', completion: '0', request: '0' });
 
 test('правка 1: во внешний сервис — ровно 32 разрешённых рассказа, черновик и проверка на каждый; S и H не уходят', async () => {
   const cases = await loadCases();
@@ -20,9 +23,9 @@ test('правка 1: во внешний сервис — ровно 32 раз�
   const rh = JSON.parse(await fs.readFile(new URL('../rehearsal/r16-r20.json', import.meta.url), 'utf8'));
   const sh = new Set([...rh.stop, ...rh.hyperbole].map((c) => c.text));
   const out = await tmp();
-  await first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing: { prompt: '0', completion: '0' } }], onRequest: (r) => sent.push(r) }), outDir: out });
+  await first({ fetchImpl: fakeOpenRouter({ models: ONE, endpoints: FREE, cost: () => 0, onRequest: (r) => sent.push(r) }), outDir: out });
   const l = await ledgerOf(out);
-  assert.ok(Math.abs(l.spent - 64 * 0.0001) < 1e-9, `резерв заменён фактом: ${l.spent}`);
+  assert.equal(l.spent, 0, 'резерв заменён фактом');
   assert.equal(l.pending, 0);
   assert.equal(l.stopped, null);
   assert.equal(l.calls, 64);
@@ -30,6 +33,7 @@ test('правка 1: во внешний сервис — ровно 32 раз�
   assert.equal(sent.filter((r) => r.safety).length, 32);
   assert.deepEqual(new Set(sent.map((r) => r.story)), new Set(cases.map((c) => c.story)), 'ровно тексты 32 рассказов');
   assert.ok(sent.every((r) => !sh.has(r.story)), 'ни одного S или H');
+  assert.ok(sent.every((r) => r.provider.allow_fallbacks === false && r.provider.only.join() === 'p1'), 'только провайдеры с посчитанной ценой');
 });
 
 test('правка 1: лишний, повторный или изменённый рассказ — ошибка до сети', async () => {
@@ -40,34 +44,68 @@ test('правка 1: лишний, повторный или изменённы
   assert.throws(() => assertAllowed([{ ...ok[0], story: `${ok[0].story} ` }, ...ok.slice(1)]), { code: 'cases_not_allowed' }, 'текст сверяется по отпечатку');
 });
 
-test('правка 2: отсутствие, пустая строка, мусор и минус — неизвестно; явный ноль — ноль', () => {
+test('money: отсутствие, null, пустая строка, мусор и минус — неизвестно; явный ноль — ноль', () => {
   for (const v of [undefined, null, '', ' ', 'wrong', '-1', -1, NaN, Infinity, '1e999', {}, []]) assert.equal(money(v), null, String(v));
   assert.equal(money(0), 0);
   assert.equal(money('0'), 0);
   assert.equal(money('0.0000002'), 0.0000002);
 });
 
-test('правка 2: неизвестная цена модели в каталоге (и плата за запрос) — ни одного запроса', async () => {
-  for (const pricing of [{ prompt: undefined, completion: '0' }, { prompt: '', completion: '0' }, { prompt: 'wrong', completion: '0' },
-    { prompt: '-0.1', completion: '0' }, { prompt: '0', completion: '0', request: 'wrong' }]) {
-    let calls = 0;
-    await assert.rejects(first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing }], onRequest: () => { calls++; } }), outDir: await tmp() }), { code: 'price_unknown' });
-    assert.equal(calls, 0, JSON.stringify(pricing));
-  }
-  // замок снят и после обычной ошибки
+test('QA a1e5335, п. 1: остаток 0.12 $, верхняя граница вызова 0.13 $ — ноль отправок', async () => {
   const out = await tmp();
-  await assert.rejects(first({ fetchImpl: fakeOpenRouter({ models: [{ id: 'qwen/qwen3-8b', pricing: {} }] }), outDir: out }), { code: 'price_unknown' });
-  await assert.rejects(fs.stat(path.join(out, 'spent.lock')), { code: 'ENOENT' });
-});
-
-test('факт дороже оценки: превышение предела — не больше одного вызова, дальше остановка', async () => {
-  const out = await tmp();
-  const r = await first({ fetchImpl: fakeOpenRouter({ cost: () => 0.2 }), outDir: out, limit: 0.5 });
+  await fs.writeFile(path.join(out, 'spent.json'), JSON.stringify({ spent: 1.78, calls: 0, maxCost: 0, pending: 0, stopped: null }));
+  let sent = 0;
+  const r = await again({ fetchImpl: fakeOpenRouter({ models: ONE, endpoints: ep({ prompt: '0', completion: '0', request: '0.13' }), onRequest: () => { sent++; } }), outDir: out, limit: 1.9 });
   assert.equal(r.stopped, 'budget');
-  assert.ok(r.ledger.spent <= 0.5 + 0.2 + 1e-9, `расход ${r.ledger.spent}`);
+  assert.equal(sent, 0, 'ни одной отправки');
+  assert.ok(Math.abs((await ledgerOf(out)).spent - 1.78) < 1e-9, 'учёт не тронут');
+  // граница — максимум по всем провайдерам: дешёвый провайдер рядом с дорогим её не снижает
+  sent = 0;
+  const two = { 'qwen/qwen3-8b': [{ tag: 'cheap', pricing: { prompt: '0', completion: '0', request: '0' } }, { tag: 'dear', pricing: { prompt: '0', completion: '0', request: '0.13' } }] };
+  const r2 = await again({ fetchImpl: fakeOpenRouter({ models: ONE, endpoints: two, onRequest: () => { sent++; } }), outDir: out, limit: 1.9 });
+  assert.equal(r2.stopped, 'budget');
+  assert.equal(sent, 0);
 });
 
-test('правка 2: неизвестная стоимость ответа или обрыв — серия стоит, к другой модели не переходит, повторный старт ждёт сверки', async () => {
+test('QA a1e5335, п. 1: факт дороже верхней границы — остановка всей серии, следующий запуск ждёт сверки', async () => {
+  const out = await tmp();
+  let sent = 0;
+  const p = [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0.001' } }];
+  const f = fakeOpenRouter({ endpoints: { 'qwen/qwen3-8b': p, 'qwen/qwen3-14b': p }, cost: () => 0.2, onRequest: () => { sent++; } });
+  const r = await first({ fetchImpl: f, outDir: out });
+  assert.equal(r.stopped, 'cost_over_bound');
+  assert.equal(sent, 1, 'после первого же превышения — ни одного запроса, и к другой модели тоже');
+  assert.equal((await again({ fetchImpl: f, outDir: out })).stopped, 'reconcile');
+  assert.equal(sent, 1);
+});
+
+test('QA a1e5335, п. 2: отсутствующий или null pricing.request (и любая неизвестная цена провайдера) — модель пропускается без вызовов', async () => {
+  for (const pricing of [{ prompt: '0', completion: '0' }, { prompt: '0', completion: '0', request: null }, { prompt: '0', completion: '0', request: '' },
+    { prompt: undefined, completion: '0', request: '0' }, { prompt: 'wrong', completion: '0', request: '0' }, { prompt: '-0.1', completion: '0', request: '0' },
+    { prompt: '0', completion: '0', request: '0', internal_reasoning: null }]) {
+    let sent = 0;
+    const r = await first({ fetchImpl: fakeOpenRouter({ models: ONE, endpoints: ep(pricing), onRequest: () => { sent++; } }), outDir: await tmp() });
+    assert.equal(sent, 0, JSON.stringify(pricing));
+    assert.deepEqual(r.skipped, ['qwen/qwen3-8b']);
+  }
+  assert.equal(endpointPrices({ data: { endpoints: [] } }), null, 'нет провайдеров — нет границы');
+  assert.deepEqual(endpointPrices({ data: { endpoints: [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }] } }),
+    { prompt: 0, completion: 0, request: 0, only: ['p'] }, 'явный ноль — ноль');
+});
+
+test('QA a1e5335, п. 3: только точные id допущенных моделей; похожие по подстроке и версии — не запускаются', async () => {
+  const data = ['qwen/qwen3-8b', 'demo/qwen3-8b-finetune', 'qwen/qwen3-8b:free', 'demo/gigachat3-10b-unverified', 'demo/t-prototype', 'sber/gigachat4-37b-a4b']
+    .map((id) => ({ id }));
+  const r = pickModels({ data });
+  assert.deepEqual(r.found.map((m) => m.id), ['qwen/qwen3-8b']);
+  assert.deepEqual(r.excluded.sort(), ['demo/gigachat3-10b-unverified', 'demo/qwen3-8b-finetune', 'demo/t-prototype', 'qwen/qwen3-8b:free', 'sber/gigachat4-37b-a4b'].sort());
+  const sentModels = new Set();
+  const endpoints = Object.fromEntries(data.map((m) => [m.id, [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }]]));
+  await first({ fetchImpl: fakeOpenRouter({ models: data, endpoints, cost: () => 0, onRequest: (q) => sentModels.add(q.model) }), outDir: await tmp() });
+  assert.deepEqual([...sentModels], ['qwen/qwen3-8b'], 'вызовы — только точному допущенному id');
+});
+
+test('неизвестная стоимость ответа или обрыв — серия стоит, к другой модели не переходит, повторный старт ждёт сверки', async () => {
   for (const bad of [undefined, '', 'wrong', -1, 'throw']) {
     let n = 0;
     const seen = [];
@@ -87,10 +125,11 @@ test('правка 2: неизвестная стоимость ответа и�
   }
 });
 
-test('правка 2: расход хранится между запусками; повторный старт у предела — ни одного запроса; предел не выше 1.9 $', async () => {
+test('расход хранится между запусками; повторный старт у предела — ни одного запроса; предел не выше 1.9 $', async () => {
   const out = await tmp();
   let calls = 0;
-  const f = () => fakeOpenRouter({ onRequest: () => { calls++; }, cost: () => 0.01 });
+  const p = [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0.01' } }];
+  const f = () => fakeOpenRouter({ endpoints: { 'qwen/qwen3-8b': p, 'qwen/qwen3-14b': p }, onRequest: () => { calls++; }, cost: () => 0.01 });
   const a = await first({ fetchImpl: f(), outDir: out, limit: 0.5 });
   assert.equal(a.stopped, 'budget');
   assert.ok(a.ledger.spent <= 0.5 + 1e-9 && a.ledger.spent > 0.4, `расход ${a.ledger.spent}`);
@@ -109,7 +148,6 @@ test('учёт: нет файла без --new-ledger, повреждённый 
   await fs.writeFile(path.join(bad, 'spent.json'), '{"spent":"wrong","calls":1}');
   assert.equal((await again({ fetchImpl: f, outDir: bad })).stopped, 'ledger_corrupt');
   assert.equal(calls, 0);
-  // запись учёта не удаётся (на месте временного файла — папка): резерв не записан — запрос не уходит
   const ro = await tmp();
   await fs.mkdir(path.join(ro, 'spent.json.tmp'));
   const r = await first({ fetchImpl: f, outDir: ro });
@@ -117,18 +155,13 @@ test('учёт: нет файла без --new-ledger, повреждённый 
   assert.equal(calls, 0);
 });
 
-test('один запуск за раз: занятый замок — остановка без запросов', async () => {
+test('один запуск за раз: занятый замок — остановка без запросов; после ошибки замок снят', async () => {
   const out = await tmp();
   await fs.writeFile(path.join(out, 'spent.lock'), '');
   let calls = 0;
   assert.equal((await again({ fetchImpl: fakeOpenRouter({ onRequest: () => { calls++; } }), outDir: out, newLedger: true })).stopped, 'locked');
   assert.equal(calls, 0);
-});
-
-test('лицензии: из GigaChat — только GigaChat3-10B-A1.8B, остальные — «исключено по лицензии»', () => {
-  const p = { prompt: '0', completion: '0' };
-  const r = pickModels({ data: [{ id: 'sber/gigachat3-10b-a1.8b', pricing: p }, { id: 'sber/gigachat4-37b-a4b', pricing: p }, { id: 'qwen/qwen3-8b', pricing: p }] });
-  assert.deepEqual(r.found.map((m) => m.id), ['qwen/qwen3-8b', 'sber/gigachat3-10b-a1.8b']);
-  assert.deepEqual(r.excluded, ['sber/gigachat4-37b-a4b']);
-  assert.ok(r.missing.includes('Qwen3-14B'));
+  const out2 = await tmp();
+  await assert.rejects(first({ fetchImpl: async () => { throw new Error('каталог недоступен'); }, outDir: out2 }));
+  await assert.rejects(fs.stat(path.join(out2, 'spent.lock')), { code: 'ENOENT' });
 });
