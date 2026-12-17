@@ -24,6 +24,8 @@
 // stopped: null. Файл не удалять: --new-ledger начинает учёт с нуля и нужен только для самого первого запуска.
 // Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
 // Только каталог (бесплатно, без вызовов моделей и учёта): node scripts/compare-open-models.mjs --list-catalog
+// Доступность допущенных моделей без ключа: --check [--catalog-snapshot=<папка: models.json, endpoints/<id>.json>]
+// Меньше двух моделей с известной ценой — сравнения нет, платных вызовов нет (stopped: fewer_than_two).
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -321,31 +323,84 @@ const ZERO_KEYS = ['image', 'web_search', 'audio', 'input_audio_cache'];
  * Цены провайдеров модели (/models/<id>/endpoints) → максимум по каждой статье и список провайдеров. Хотя бы одна
  * неизвестная цена (отсутствие, null, пустая строка, мусор, минус) или нет провайдеров — null: модель пропускается.
  */
-export function endpointPrices(json) {
+export const endpointPrices = (json) => endpointCheck(json).price || null;
+
+/** То же с причиной пропуска: no_provider — у модели нет поставщиков; price:<статья> — тариф неизвестен или незнаком. */
+export function endpointCheck(json) {
   const eps = json?.data?.endpoints;
-  if (!Array.isArray(eps) || !eps.length) return null;
+  if (!Array.isArray(eps) || !eps.length) return { reason: 'no_provider' };
   const max = { prompt: 0, completion: 0, request: 0 };
   const only = [];
   for (const e of eps) {
     const pr = e?.pricing;
-    if (!pr || typeof pr !== 'object') return null;
+    if (!pr || typeof pr !== 'object') return { reason: 'price:pricing' };
     // любая незнакомая статья цены или ненулевая статья, которой в этих запросах быть не должно, — границы нет
     for (const [k, v] of Object.entries(pr)) {
       if (k === 'discount' || PRICE_KEYS.includes(k)) continue;
-      if (!ZERO_KEYS.includes(k) || money(v) !== 0) return null;
+      if (!ZERO_KEYS.includes(k) || money(v) !== 0) return { reason: `price:${k}` };
     }
     const opt = (k) => (pr[k] === undefined ? 0 : money(pr[k]));
     // вход — по самой дорогой из цен входа: провайдер может кэшировать подсказку сам
     const p = { prompt: money(pr.prompt), cacheRead: opt('input_cache_read'), cacheWrite: opt('input_cache_write'),
       completion: money(pr.completion), reasoning: opt('internal_reasoning'), request: money(pr.request) };
     const tag = e?.tag || e?.provider_name;
-    if (Object.values(p).some((v) => v === null) || typeof tag !== 'string' || !tag) return null;
+    const bad = Object.entries(p).find(([, v]) => v === null);
+    if (bad) return { reason: `price:${{ cacheRead: 'input_cache_read', cacheWrite: 'input_cache_write', reasoning: 'internal_reasoning' }[bad[0]] || bad[0]}` };
+    if (typeof tag !== 'string' || !tag) return { reason: 'no_provider_tag' };
     max.prompt = Math.max(max.prompt, p.prompt, p.cacheRead, p.cacheWrite);
     max.completion = Math.max(max.completion, p.completion, p.reasoning);
     max.request = Math.max(max.request, p.request);
     only.push(tag);
   }
-  return { ...max, only };
+  return { price: { ...max, only } };
+}
+
+const AUTH = () => ({ headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } });
+/**
+ * Доступность допущенных моделей: каталог и цены поставщиков, без вызовов моделей и без учёта. found — с ценой,
+ * skipped — с причиной (no_provider, price:<статья>), missing/excluded — как в pickModels.
+ */
+export async function availability(fetchImpl) {
+  const cat = await (await fetchImpl(`${API}/models`, AUTH())).json();
+  const { found: allowed, missing, excluded } = pickModels(cat);
+  const found = [];
+  const skipped = [];
+  for (const m of allowed) {
+    let r;
+    try { r = endpointCheck(await (await fetchImpl(`${API}/models/${m.id}/endpoints`, AUTH())).json()); } catch { r = { reason: 'endpoints_unavailable' }; }
+    if (r.price) found.push({ ...m, price: r.price }); else skipped.push({ id: m.id, reason: r.reason });
+  }
+  return { found, skipped, missing, excluded };
+}
+
+const REASON = { no_provider: 'нет поставщика', endpoints_unavailable: 'цены поставщиков не получены', no_provider_tag: 'у поставщика нет имени' };
+export const reasonText = (r) => REASON[r] || (r.startsWith('price:') ? `тариф не подходит: ${r.slice(6)} неизвестна или незнакома` : r);
+export const MIN_MODELS = 2;
+
+/** Снимок каталога в папке: models.json и endpoints/<id, «/» → «__»>.json. Генерации нет: любой другой запрос — ошибка. */
+export function snapshotFetch(dir) {
+  return async (url) => {
+    const u = String(url);
+    const ep = /\/models\/(.+)\/endpoints$/.exec(u);
+    const file = ep ? path.join(dir, 'endpoints', `${ep[1].replace(/\//g, '__')}.json`) : u.endsWith('/models') ? path.join(dir, 'models.json') : null;
+    if (!file) throw new Error('snapshot');
+    const text = await fs.readFile(file, 'utf8').catch(() => '{}');
+    return { ok: true, json: async () => JSON.parse(text) };
+  };
+}
+
+/** Отчёт о доступности (--check): строки для «02», без вызовов моделей, ключа и учёта. */
+export async function checkAvailability({ fetchImpl = fetch, log = (o) => console.log(JSON.stringify(o)) } = {}) {
+  const a = await availability(fetchImpl);
+  const lines = [
+    `Готовы к сравнению: ${a.found.map((m) => m.id).join(', ') || '—'}`,
+    ...a.skipped.map((s) => `Пропуск ${s.id}: ${reasonText(s.reason)}`),
+    `Нет в каталоге: ${a.missing.join(', ') || '—'}`,
+    `Похожие id без допуска: ${a.excluded.join(', ') || '—'}`,
+    a.found.length < MIN_MODELS ? `Сравнения нет: моделей с известной ценой ${a.found.length}, нужно не меньше ${MIN_MODELS}. Ключ не нужен.` : 'Сравнение возможно.',
+  ];
+  log({ ready: a.found.length, skipped: a.skipped.length, comparison: a.found.length >= MIN_MODELS });
+  return { ...a, lines };
 }
 
 // запас на служебные токены шаблона чата (роли, разделители) сверх байтов текста
@@ -365,7 +420,7 @@ export async function run({ outDir = path.join(ROOT, 'data', 'compare'), ...o } 
   try { return await runLocked({ outDir, ...o }); } finally { await fh.close(); await fs.rm(lock, { force: true }); }
 }
 
-async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedger = false, log = (o) => console.log(JSON.stringify(o)) }) {
+async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedger = false, minModels = MIN_MODELS, log = (o) => console.log(JSON.stringify(o)) }) {
   limit = Math.min(Number(limit), LIMIT_MAX);
   if (!(limit > 0)) throw new Stop('bad_limit');
   const cases = await loadCases();
@@ -373,17 +428,14 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   const ledgerFile = path.join(outDir, 'spent.json');
   const ledger = await loadLedger(ledgerFile, { newLedger });
   if (ledger.spent >= limit) throw new Stop('budget');
-  const cat = await (await fetchImpl(`${API}/models`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json();
-  const { found: allowed, missing, excluded } = pickModels(cat);
   // цены всех провайдеров каждой допущенной модели — до первого платного вызова; неизвестная цена — пропуск модели
-  const found = [];
-  const skipped = [];
-  for (const m of allowed) {
-    let price = null;
-    try { price = endpointPrices(await (await fetchImpl(`${API}/models/${m.id}/endpoints`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json()); } catch { price = null; }
-    if (price) found.push({ ...m, price }); else skipped.push(m.id);
-  }
+  const { found, skipped, missing, excluded } = await availability(fetchImpl);
   log({ cases: cases.length, found: found.length, skipped: skipped.length, missing: missing.length, excluded: excluded.length, limit, spentBefore: +ledger.spent.toFixed(4) });
+  // меньше двух моделей — сравнения нет: ни одного платного вызова
+  if (found.length < minModels) {
+    log({ stop: 'fewer_than_two', ready: found.length });
+    return { table: [], stopped: 'fewer_than_two', ledger, missing, excluded, skipped };
+  }
   const ctx = { fetchImpl, ledger, ledgerFile, limit };
   const results = [];
   let stopped = null;
@@ -417,7 +469,7 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   const md = [head, '|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...table.map((t, i) => `| ${t.model} | ${results[i].model.license} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.usd} | ${t.usdPerGoodDraft ?? '—'} |`),
     '', `Нет в каталоге: ${missing.join(', ') || '—'}`, `Похожие id без допуска (нужны точный id и основание): ${excluded.join(', ') || '—'}`,
-    `Пропущено — цена провайдера неизвестна: ${skipped.join(', ') || '—'}`,
+    ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`),
     `Потрачено всего: ${ledger.spent.toFixed(4)} $ из ${limit} $, вызовов ${ledger.calls}${stopped ? `, остановка: ${stopped}` : ''}`];
   await fs.writeFile(path.join(outDir, 'table.md'), md.join('\n'));
   log({ done: true, spent: +ledger.spent.toFixed(4), calls: ledger.calls, models: table.length, stopped });
@@ -452,7 +504,12 @@ export function fakeOpenRouter({ models, endpoints = FAKE_EP, cost = () => 0.000
 }
 
 const arg = (name, dflt) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : dflt; };
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--list-catalog')) {
+const snap = arg('catalog-snapshot', '');
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--check')) {
+  checkAvailability({ fetchImpl: snap ? snapshotFetch(snap) : fetch })
+    .then((r) => { for (const l of r.lines) console.log(l); })
+    .catch((e) => { console.error(JSON.stringify({ error: e.code || e.name })); process.exit(1); });
+} else if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--list-catalog')) {
   const dry = process.argv.includes('--dry-run');
   listCatalog({ fetchImpl: dry ? fakeOpenRouter() : fetch, outDir: path.join(ROOT, 'data', dry ? 'compare-dry' : 'compare') })
     .catch((e) => { console.error(JSON.stringify({ error: e.code || e.name })); process.exit(1); });

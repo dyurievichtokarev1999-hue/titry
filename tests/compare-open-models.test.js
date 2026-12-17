@@ -8,8 +8,9 @@ import { run, fakeOpenRouter, loadCases, assertAllowed, money, ALLOWED, pickMode
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'cmp-'));
 const quiet = () => {};
-const first = (o) => run({ newLedger: true, log: quiet, ...o }); // первый запуск в новой папке
-const again = (o) => run({ log: quiet, ...o }).catch((e) => ({ stopped: e.code }));
+// механика учёта проверяется и на одной модели (minModels: 1); правило «меньше двух — без сравнения» — отдельный тест
+const first = (o) => run({ newLedger: true, log: quiet, minModels: 1, ...o }); // первый запуск в новой папке
+const again = (o) => run({ log: quiet, minModels: 1, ...o }).catch((e) => ({ stopped: e.code }));
 const ledgerOf = async (out) => JSON.parse(await fs.readFile(path.join(out, 'spent.json'), 'utf8'));
 const isModels = (url) => String(url).endsWith('/models') || String(url).endsWith('/endpoints');
 const ONE = [{ id: 'qwen/qwen3-8b' }];
@@ -86,7 +87,8 @@ test('QA a1e5335, п. 2: отсутствующий или null pricing.request 
     let sent = 0;
     const r = await first({ fetchImpl: fakeOpenRouter({ models: ONE, endpoints: ep(pricing), onRequest: () => { sent++; } }), outDir: await tmp() });
     assert.equal(sent, 0, JSON.stringify(pricing));
-    assert.deepEqual(r.skipped, ['qwen/qwen3-8b']);
+    assert.deepEqual(r.skipped.map((x) => x.id), ['qwen/qwen3-8b']);
+    assert.match(r.skipped[0].reason, /^price:/);
   }
   assert.equal(endpointPrices({ data: { endpoints: [] } }), null, 'нет провайдеров — нет границы');
   assert.deepEqual(endpointPrices({ data: { endpoints: [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }] } }),
@@ -204,4 +206,32 @@ test('выгрузка каталога: только чтение /models — �
   assert.equal(rows[0].promptPerM, 0.2);
   assert.equal(rows[1].request, 'нет поля');
   await assert.rejects(fs.stat(path.join(out, 'spent.json')), { code: 'ENOENT' });
+});
+
+test('QA 33192c8: снимок каталога — нет поставщика у Qwen3-8B, нет request у Qwen3-14B: оба пропущены с причинами, сравнения нет, вызовов 0', async () => {
+  const { checkAvailability, snapshotFetch } = await import('../scripts/compare-open-models.mjs');
+  const dir = await tmp();
+  await fs.mkdir(path.join(dir, 'endpoints'));
+  await fs.writeFile(path.join(dir, 'models.json'), JSON.stringify({ data: [{ id: 'qwen/qwen3-8b' }, { id: 'qwen/qwen3-14b' }] }));
+  await fs.writeFile(path.join(dir, 'endpoints', 'qwen__qwen3-8b.json'), JSON.stringify({ data: { id: 'qwen/qwen3-8b', endpoints: [] } }));
+  await fs.writeFile(path.join(dir, 'endpoints', 'qwen__qwen3-14b.json'), JSON.stringify({ data: { id: 'qwen/qwen3-14b', endpoints: [
+    { tag: 'a', pricing: { prompt: '0.00000006', completion: '0.00000024' } }, { tag: 'b', pricing: { prompt: '0.00000008', completion: '0.00000024' } }] } }));
+  const r = await checkAvailability({ fetchImpl: snapshotFetch(dir), log: quiet });
+  assert.deepEqual(r.found, []);
+  assert.deepEqual(r.skipped, [{ id: 'qwen/qwen3-8b', reason: 'no_provider' }, { id: 'qwen/qwen3-14b', reason: 'price:request' }]);
+  assert.ok(r.lines.includes('Пропуск qwen/qwen3-8b: нет поставщика'));
+  assert.ok(r.lines.some((l) => l.startsWith('Пропуск qwen/qwen3-14b: тариф не подходит: request')));
+  assert.ok(r.lines.some((l) => l.startsWith('Сравнения нет: моделей с известной ценой 0')));
+  // генерации через снимок нет вообще
+  await assert.rejects(snapshotFetch(dir)('https://openrouter.ai/api/v1/chat/completions', {}));
+});
+
+test('меньше двух моделей с известной ценой — сравнения нет: ни одного платного вызова, учёт не тронут', async () => {
+  let sent = 0;
+  const out = await tmp();
+  const r = await run({ newLedger: true, log: quiet, outDir: out,
+    fetchImpl: fakeOpenRouter({ endpoints: { 'qwen/qwen3-8b': [], 'qwen/qwen3-14b': [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }] }, onRequest: () => { sent++; } }) });
+  assert.equal(r.stopped, 'fewer_than_two');
+  assert.equal(sent, 0);
+  assert.equal(r.ledger.spent, 0);
 });
