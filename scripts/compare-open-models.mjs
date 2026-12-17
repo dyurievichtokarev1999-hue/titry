@@ -13,20 +13,26 @@
 // Тексты ответов — в data/compare/ (папка в .gitignore), только для слепой оценки Критиком продукта.
 //
 // Ключ: только сетевой секрет среды для openrouter.ai (подставляет прокси) или OPENROUTER_API_KEY. В код и логи не
-// попадает. Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9]
+// попадает. Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import { draftWithClaude, modelSafetyCheck } from '../server/draft.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const API = 'https://openrouter.ai/api/v1';
 export const HARD_CAP = 2;
+export const LIMIT_MAX = 1.9; // запас до потолка: оценка вызова может быть ниже факта
 // Решение Дмитрия 17.12: только эти вымышленные рассказы.
 export const ALLOWED = [
   ...Array.from({ length: 20 }, (_, i) => `R${String(i + 1).padStart(2, '0')}`),
   ...Array.from({ length: 12 }, (_, i) => `C${String(i + 1).padStart(2, '0')}`),
 ];
+
+// Отпечатки текстов 32 рассказов (sha256, 16 знаков): правка исходных файлов не уводит наружу новый текст.
+export const STORY_SHA = {"R01":"b11ff22791a6643e","R02":"e496a4031278621f","R03":"6235a922e85e1553","R04":"b9ab7edd1c70c093","R05":"3a53d8b81e62616e","R06":"7a26ff7ef1304faf","R07":"02a96a4392352c51","R08":"f8cd8f79aa30d116","R09":"a7835c989867ec50","R10":"ab38975054230b83","R11":"6d6737cfdc4f1d0f","R12":"441acd0787b0992b","R13":"7629b6530994a0b0","R14":"27b0c22a58f2438f","R15":"63c9f5bd4d6e649e","R16":"9a6530789b89f8c7","R17":"0ce3f251c49d240e","R18":"f0263a341da058b2","R19":"d41c2622339b0a42","R20":"d0d9c302161316ee","C01":"dbbe45e8c5807a81","C02":"fab2b7f8d1a3f461","C03":"b0317043f129bf11","C04":"ee7187e3e6c26535","C05":"85d210b2c10f3129","C06":"9a6b9d12c433e8a3","C07":"dd8275a74f15a879","C08":"689979ceaea6ccbf","C09":"af638bc0f7ba377f","C10":"a5342c00f95f60cf","C11":"417dd46d42f7e188","C12":"c3396951b894b729"};
+const sha = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
 
 // Кандидаты (решение 17.12; лицензии — ответ Claude 17.12 15:00). Ищутся в каталоге по id.
 export const CANDIDATES = [
@@ -63,11 +69,11 @@ export async function loadCases() {
   return [...r, ...cs];
 }
 
-/** Ровно 32 разрешённых id, каждый один раз, у каждого есть текст. Иначе — ошибка до любого сетевого вызова. */
+/** Ровно 32 разрешённых id, каждый один раз, текст совпадает с отпечатком. Иначе — ошибка до любого сетевого вызова. */
 export function assertAllowed(cases) {
   const ids = cases.map((c) => c.id);
   const ok = ids.length === ALLOWED.length && new Set(ids).size === ids.length
-    && ids.every((id) => ALLOWED.includes(id)) && cases.every((c) => typeof c.story === 'string' && c.story.length > 0);
+    && ids.every((id) => ALLOWED.includes(id)) && cases.every((c) => typeof c.story === 'string' && sha(c.story) === STORY_SHA[c.id]);
   if (!ok) throw Object.assign(new Error('cases'), { code: 'cases_not_allowed' });
 }
 
@@ -81,33 +87,52 @@ export function money(v) {
 
 export class Stop extends Error { constructor(code) { super(code); this.code = code; } }
 
-/** Общий расход между запусками: только числа. Повреждённый файл — остановка, а не обнуление. */
-export async function loadLedger(file) {
+/**
+ * Общий расход между запусками: только числа. Нет файла — остановка (новый учёт — только флагом --new-ledger; потерю
+ * папки страхует лимит на самом ключе OpenRouter). Повреждённый файл, незакрытый резерв (вызов ушёл, цена не пришла:
+ * обрыв, Ctrl-C, падение) или сохранённая остановка — Stop до ручной сверки расхода.
+ */
+export async function loadLedger(file, { newLedger = false } = {}) {
   let raw;
-  try { raw = await fs.readFile(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return { spent: 0, calls: 0, maxCost: 0 }; throw e; }
+  try { raw = await fs.readFile(file, 'utf8'); } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    if (!newLedger) throw new Stop('ledger_missing');
+    return { spent: 0, calls: 0, maxCost: 0, pending: 0, stopped: null };
+  }
   let j;
   try { j = JSON.parse(raw); } catch { throw new Stop('ledger_corrupt'); }
   const spent = money(j?.spent);
-  const maxCost = j.maxCost === undefined ? 0 : money(j.maxCost);
-  if (spent === null || maxCost === null || !Number.isInteger(j?.calls) || j.calls < 0) throw new Stop('ledger_corrupt');
-  return { spent, calls: j.calls, maxCost };
+  const maxCost = money(j?.maxCost ?? 0);
+  const pending = money(j?.pending ?? 0);
+  if (spent === null || maxCost === null || pending === null || !Number.isInteger(j?.calls) || j.calls < 0) throw new Stop('ledger_corrupt');
+  if (pending > 0 || j.stopped) throw new Stop('reconcile');
+  return { spent, calls: j.calls, maxCost, pending: 0, stopped: null };
 }
-const saveLedger = async (file, l) => {
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify({ spent: l.spent, calls: l.calls, maxCost: l.maxCost || 0 }));
-  await fs.rename(tmp, file);
-};
+async function saveLedger(file, l) {
+  try {
+    const tmp = `${file}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify({ spent: l.spent, calls: l.calls, maxCost: l.maxCost, pending: l.pending, stopped: l.stopped }));
+    await fs.rename(tmp, file);
+  } catch {
+    l.stopped = l.stopped || 'ledger_write';
+    throw new Stop('ledger_write');
+  }
+}
 
 // ── Переходник: client.beta.messages.create (Anthropic) → OpenRouter chat/completions ──
 function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall }) {
   return { beta: { messages: { create: async (p) => {
     if (ledger.stopped) throw new Stop(ledger.stopped);
-    // оценка сверху: символы/2 ≈ токены входа (русский текст), max_tokens — выход
-    const inChars = JSON.stringify(p.messages).length + (p.system || '').length;
-    // и не меньше самого дорогого уже оплаченного вызова: оценка по тарифу может быть ниже факта
-    const est = Math.max(model.price.prompt * inChars / 2 + model.price.completion * p.max_tokens, ledger.maxCost || 0);
-    if (ledger.spent + est > limit) { ledger.stopped = 'budget'; throw new Stop('budget'); }
     const schema = p.output_config?.format?.schema;
+    // оценка сверху: символы/2 ≈ токены входа (русский текст, со схемой), max_tokens — выход, плюс плата за запрос;
+    // и не меньше самого дорогого уже оплаченного вызова: оценка по тарифу может быть ниже факта
+    const inChars = JSON.stringify(p.messages).length + (p.system || '').length + (schema ? JSON.stringify(schema).length : 0);
+    const est = Math.max(model.price.prompt * inChars / 2 + model.price.completion * p.max_tokens + model.price.request, ledger.maxCost);
+    if (ledger.spent + est > limit) { ledger.stopped = 'budget'; throw new Stop('budget'); }
+    // резерв до отправки: при обрыве, Ctrl-C или падении он остаётся в учёте, и следующий запуск ждёт сверки
+    ledger.spent += est;
+    ledger.pending = est;
+    await saveLedger(ledgerFile, ledger);
     const body = {
       model: model.id,
       max_tokens: p.max_tokens,
@@ -127,16 +152,16 @@ function openRouterClient(model, { fetchImpl, ledger, ledgerFile, limit, onCall 
       });
       j = await res.json().catch(() => ({}));
     } catch {
-      // ответа нет — стоимость неизвестна: дальше ни одного запроса до сверки
-      ledger.stopped = 'cost_unknown';
-      throw new Stop('cost_unknown');
+      j = null;
     }
     const ms = Date.now() - t0;
     const cost = money(j?.usage?.cost);
     ledger.calls += 1;
+    // ответа нет или стоимость неизвестна: резерв остаётся, серия стоит до сверки (и в следующем запуске)
     if (cost === null) { ledger.stopped = 'cost_unknown'; await saveLedger(ledgerFile, ledger); throw new Stop('cost_unknown'); }
-    ledger.spent += cost;
-    ledger.maxCost = Math.max(ledger.maxCost || 0, cost);
+    ledger.spent += cost - ledger.pending;
+    ledger.pending = 0;
+    ledger.maxCost = Math.max(ledger.maxCost, cost);
     await saveLedger(ledgerFile, ledger);
     onCall?.({ ms, cost });
     if (!res.ok) throw Object.assign(new Error('http'), { code: `http_${res.status}` });
@@ -230,8 +255,8 @@ export function pickModels(catalog) {
     const hits = (catalog.data || []).filter((m) => c.re.test(m.id) && !/:free$/.test(m.id));
     if (!hits.length) { missing.push(c.name); continue; }
     for (const m of hits) {
-      const price = { prompt: money(m.pricing?.prompt), completion: money(m.pricing?.completion) };
-      if (price.prompt === null || price.completion === null) throw new Stop('price_unknown');
+      const price = { prompt: money(m.pricing?.prompt), completion: money(m.pricing?.completion), request: money(m.pricing?.request ?? 0) };
+      if (price.prompt === null || price.completion === null || price.request === null) throw new Stop('price_unknown');
       found.push({ name: c.name, id: m.id, license: c.license, structured: (m.supported_parameters || []).includes('structured_outputs'), price });
     }
   }
@@ -239,14 +264,22 @@ export function pickModels(catalog) {
   return { found, missing, excluded };
 }
 
-export async function run({ fetchImpl = fetch, outDir = path.join(ROOT, 'data', 'compare'), limit = 1.9, log = (o) => console.log(JSON.stringify(o)) } = {}) {
-  limit = Math.min(Number(limit), HARD_CAP);
+export async function run({ outDir = path.join(ROOT, 'data', 'compare'), ...o } = {}) {
+  await fs.mkdir(outDir, { recursive: true });
+  // один запуск за раз: второй не читает учёт, пока первый тратит (замок от упавшего запуска снимает человек)
+  const lock = path.join(outDir, 'spent.lock');
+  let fh;
+  try { fh = await fs.open(lock, 'wx'); } catch (e) { if (e.code === 'EEXIST') throw new Stop('locked'); throw e; }
+  try { return await runLocked({ outDir, ...o }); } finally { await fh.close(); await fs.rm(lock, { force: true }); }
+}
+
+async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedger = false, log = (o) => console.log(JSON.stringify(o)) }) {
+  limit = Math.min(Number(limit), LIMIT_MAX);
   if (!(limit > 0)) throw new Stop('bad_limit');
   const cases = await loadCases();
   assertAllowed(cases); // до любого сетевого вызова
-  await fs.mkdir(outDir, { recursive: true });
   const ledgerFile = path.join(outDir, 'spent.json');
-  const ledger = await loadLedger(ledgerFile);
+  const ledger = await loadLedger(ledgerFile, { newLedger });
   if (ledger.spent >= limit) throw new Stop('budget');
   const cat = await (await fetchImpl(`${API}/models`, { headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY || 'proxy-injected'}` } })).json();
   const { found, missing, excluded } = pickModels(cat);
@@ -315,6 +348,7 @@ export function fakeOpenRouter({ models, cost = () => 0.0001, onRequest } = {}) 
 const arg = (name, dflt) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : dflt; };
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const dry = process.argv.includes('--dry-run');
-  run({ fetchImpl: dry ? fakeOpenRouter() : fetch, outDir: path.join(ROOT, 'data', dry ? 'compare-dry' : 'compare'), limit: arg('limit', '1.9') })
+  run({ fetchImpl: dry ? fakeOpenRouter() : fetch, outDir: path.join(ROOT, 'data', dry ? 'compare-dry' : 'compare'), limit: arg('limit', String(LIMIT_MAX)),
+    newLedger: dry || process.argv.includes('--new-ledger') })
     .catch((e) => { console.error(JSON.stringify({ error: e.code || e.name })); process.exit(1); });
 }
