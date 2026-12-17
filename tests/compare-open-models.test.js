@@ -226,12 +226,36 @@ test('QA 33192c8: снимок каталога — нет поставщика 
   await assert.rejects(snapshotFetch(dir)('https://openrouter.ai/api/v1/chat/completions', {}));
 });
 
-test('меньше двух моделей с известной ценой — сравнения нет: ни одного платного вызова, учёт не тронут', async () => {
+test('меньше двух моделей с известной ценой — сравнения нет: ни одного платного вызова, учёт байт в байт тот же, старая таблица заменена', async () => {
   let sent = 0;
   const out = await tmp();
-  const r = await run({ newLedger: true, log: quiet, outDir: out,
+  const ledger = JSON.stringify({ spent: 1, calls: 5, maxCost: 0, pending: 0, stopped: null });
+  await fs.writeFile(path.join(out, 'spent.json'), ledger);
+  await fs.writeFile(path.join(out, 'results.json'), '{"old":true}');
+  await fs.writeFile(path.join(out, 'table.md'), 'старая таблица');
+  const r = await run({ log: quiet, outDir: out,
     fetchImpl: fakeOpenRouter({ endpoints: { 'qwen/qwen3-8b': [], 'qwen/qwen3-14b': [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }] }, onRequest: () => { sent++; } }) });
-  assert.equal(r.stopped, 'fewer_than_two');
+  assert.equal(r.stopped, 'too_few_models');
   assert.equal(sent, 0);
-  assert.equal(r.ledger.spent, 0);
+  assert.equal(await fs.readFile(path.join(out, 'spent.json'), 'utf8'), ledger);
+  await assert.rejects(fs.stat(path.join(out, 'results.json')), { code: 'ENOENT' });
+  assert.match(await fs.readFile(path.join(out, 'table.md'), 'utf8'), /^Сравнения нет: моделей с известной ценой 1[\s\S]*Пропуск qwen\/qwen3-8b: нет поставщика/);
+});
+
+test('снимок: нет файла поставщиков — «цены поставщиков не получены», а не «нет поставщика»; нет каталога — ошибка; HTTP-ошибка — не «нет поставщика»', async () => {
+  const { checkAvailability, snapshotFetch } = await import('../scripts/compare-open-models.mjs');
+  const dir = await tmp();
+  await fs.writeFile(path.join(dir, 'models.json'), JSON.stringify({ data: [{ id: 'qwen/qwen3-8b' }] }));
+  const r = await checkAvailability({ fetchImpl: snapshotFetch(dir), log: quiet });
+  assert.deepEqual(r.skipped, [{ id: 'qwen/qwen3-8b', reason: 'endpoints_unavailable' }]);
+  await assert.rejects(checkAvailability({ fetchImpl: snapshotFetch(await tmp()), log: quiet }));
+  const http = async (url) => (String(url).endsWith('/models') ? { ok: true, json: async () => ({ data: [{ id: 'qwen/qwen3-8b' }] }) } : { ok: false, status: 429, json: async () => ({ error: {} }) });
+  assert.deepEqual((await checkAvailability({ fetchImpl: http, log: quiet })).skipped, [{ id: 'qwen/qwen3-8b', reason: 'endpoints_unavailable' }]);
+});
+
+test('CLI: --catalog-snapshot без --check — отказ без единого запроса', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, [new URL('../scripts/compare-open-models.mjs', import.meta.url).pathname, '--catalog-snapshot=/nonexistent'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /snapshot_needs_check/);
 });

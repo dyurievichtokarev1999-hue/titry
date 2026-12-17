@@ -25,7 +25,7 @@
 // Запуск: node scripts/compare-open-models.mjs [--dry-run] [--limit=1.9] [--new-ledger — только первый запуск]
 // Только каталог (бесплатно, без вызовов моделей и учёта): node scripts/compare-open-models.mjs --list-catalog
 // Доступность допущенных моделей без ключа: --check [--catalog-snapshot=<папка: models.json, endpoints/<id>.json>]
-// Меньше двух моделей с известной ценой — сравнения нет, платных вызовов нет (stopped: fewer_than_two).
+// Меньше двух моделей с известной ценой — сравнения нет, платных вызовов нет (stopped: too_few_models).
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -361,13 +361,14 @@ const AUTH = () => ({ headers: { authorization: `Bearer ${process.env.OPENROUTER
  * skipped — с причиной (no_provider, price:<статья>), missing/excluded — как в pickModels.
  */
 export async function availability(fetchImpl) {
-  const cat = await (await fetchImpl(`${API}/models`, AUTH())).json();
+  const get = async (url) => { const res = await fetchImpl(url, AUTH()); if (!res.ok) throw new Error('http'); return res.json(); };
+  const cat = await get(`${API}/models`); // каталог не получен — ошибка всего отчёта, а не «нет в каталоге»
   const { found: allowed, missing, excluded } = pickModels(cat);
   const found = [];
   const skipped = [];
   for (const m of allowed) {
     let r;
-    try { r = endpointCheck(await (await fetchImpl(`${API}/models/${m.id}/endpoints`, AUTH())).json()); } catch { r = { reason: 'endpoints_unavailable' }; }
+    try { r = endpointCheck(await get(`${API}/models/${m.id}/endpoints`)); } catch { r = { reason: 'endpoints_unavailable' }; }
     if (r.price) found.push({ ...m, price: r.price }); else skipped.push({ id: m.id, reason: r.reason });
   }
   return { found, skipped, missing, excluded };
@@ -384,7 +385,7 @@ export function snapshotFetch(dir) {
     const ep = /\/models\/(.+)\/endpoints$/.exec(u);
     const file = ep ? path.join(dir, 'endpoints', `${ep[1].replace(/\//g, '__')}.json`) : u.endsWith('/models') ? path.join(dir, 'models.json') : null;
     if (!file) throw new Error('snapshot');
-    const text = await fs.readFile(file, 'utf8').catch(() => '{}');
+    const text = await fs.readFile(file, 'utf8'); // нет файла — ошибка, а не «нет поставщика»
     return { ok: true, json: async () => JSON.parse(text) };
   };
 }
@@ -433,8 +434,12 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   log({ cases: cases.length, found: found.length, skipped: skipped.length, missing: missing.length, excluded: excluded.length, limit, spentBefore: +ledger.spent.toFixed(4) });
   // меньше двух моделей — сравнения нет: ни одного платного вызова
   if (found.length < minModels) {
-    log({ stop: 'fewer_than_two', ready: found.length });
-    return { table: [], stopped: 'fewer_than_two', ledger, missing, excluded, skipped };
+    log({ stop: 'too_few_models', ready: found.length });
+    // старая таблица не должна выглядеть свежей: в table.md — причины, results.json прошлого запуска убирается
+    await fs.rm(path.join(outDir, 'results.json'), { force: true });
+    await fs.writeFile(path.join(outDir, 'table.md'), [`Сравнения нет: моделей с известной ценой ${found.length}, нужно не меньше ${minModels}.`,
+      ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`), `Нет в каталоге: ${missing.join(', ') || '—'}`].join('\n'));
+    return { table: [], stopped: 'too_few_models', ledger, missing, excluded, skipped };
   }
   const ctx = { fetchImpl, ledger, ledgerFile, limit };
   const results = [];
@@ -505,7 +510,10 @@ export function fakeOpenRouter({ models, endpoints = FAKE_EP, cost = () => 0.000
 
 const arg = (name, dflt) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : dflt; };
 const snap = arg('catalog-snapshot', '');
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--check')) {
+const main = process.argv[1] === fileURLToPath(import.meta.url);
+// снимок — только для бесплатной проверки: без --check он не должен уводить в настоящий прогон
+if (main && snap && !process.argv.includes('--check')) { console.error(JSON.stringify({ error: 'snapshot_needs_check' })); process.exit(1); }
+if (main && process.argv.includes('--check')) {
   checkAvailability({ fetchImpl: snap ? snapshotFetch(snap) : fetch })
     .then((r) => { for (const l of r.lines) console.log(l); })
     .catch((e) => { console.error(JSON.stringify({ error: e.code || e.name })); process.exit(1); });
