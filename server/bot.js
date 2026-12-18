@@ -543,6 +543,17 @@ export function createBot({
 } = {}) {
   const say = voice ? TEXT : { ...TEXT, ...TEXT_ONLY }; // реплики участнику с учётом флага голоса
   const sessions = new Map();
+  // Отложенная помощь (helpPending) снимается только фактической доставкой контактов: блока «тяжело» (сам или внутри
+  // ответа) или экрана остановки — где бы в коде они ни отправлялись.
+  const HELP_LEADS = ['concern', 'urgent'].map((l) => helpMessage(l).split('\n')[0]);
+  {
+    const rawSend = tg.send.bind(tg);
+    tg = Object.assign(Object.create(tg), { send: async (chatId, text, extra) => {
+      const r = await rawSend(chatId, text, extra);
+      if (typeof text === 'string' && HELP_LEADS.some((h) => text.includes(h))) { const ss = sessions.get(chatId); if (ss) ss.helpPending = false; }
+      return r;
+    } });
+  }
   // Команда: «/имя», без учёта регистра; «@имя_бота» отрезается только для своего бота. Иначе — не команда (null).
   const parseCommand = (text) => {
     const m = /^\/([A-Za-z]+)(?:@(\w+))?(?:\s+([\s\S]*))?$/.exec(text);
@@ -687,14 +698,21 @@ export function createBot({
   // forgotGen — поколение сброшенного черновика: его опасный ответ модели всё равно показывает экран остановки.
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
   // Контакты помощи уровня concern; не дошли (например, Telegram 429) — helpPending: покажем при следующем сообщении.
-  // Флаг ставится до отправки: сообщение, пришедшее, пока отправка висит под 429, уже видит его.
+  // Флаг ставится до отправки (сообщение, пришедшее, пока отправка висит под 429, уже видит его) и снимается доставкой.
+  // Одна отправка на сессию за раз: два сообщения подряд не шлют помощь дважды. Таймаут или 5xx — помощь могла дойти,
+  // флаг не держим; отказ Telegram с кодом 4xx (429) — не дошла, ждём следующего сообщения.
   const tryHelp = async (chatId, s) => {
     s.helpPending = true;
-    try { await tg.send(chatId, helpMessage('concern')); s.helpPending = false; } catch (err) { logError('send', err); }
+    if (s.helpSending) return;
+    s.helpSending = true;
+    try { await tg.send(chatId, helpMessage('concern')); } catch (err) {
+      logError('send', err);
+      if (!(err?.status >= 400 && err.status < 500)) s.helpPending = false;
+    } finally { s.helpSending = false; }
   };
   const forgetStory = (s) => {
     dropGenreAsk(s);
-    s.helpPending = false; // отказ, /start: ожидающая помощь не переносится в новый цикл согласия
+    s.helpPending = false; // отказ: ожидающая помощь не переносится в новый цикл согласия (/start шлёт её сам)
     s.failedStory = s.failedKey = s.failedAt = null; // несостоявшийся рассказ доставке не нужен — стирается сразу (решение 08.12)
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
@@ -704,11 +722,13 @@ export function createBot({
     s.stage = 'idle';
   };
   // Подтверждения с первого шага (А8: вопрос о возрасте); прежние нажатия не засчитываются. Состояние — синхронно.
-  function startConsent(chatId, s) {
+  // before — отправка до первого экрана (не дошедшая помощь при /start); сброс согласия — синхронно, до неё.
+  async function startConsent(chatId, s, before) {
     forgetStory(s); // идущая доставка — по прежним правилам, сброс после неё
     revokeMarks(chatId);
     // cycle — метка этого прохождения в кнопках: кнопка со старого экрана (до /start, /delete, перезапуска) не засчитывается.
     s.consent = { step: flow[0], given: {}, notified: null, cycle: crypto.randomBytes(4).toString('hex') };
+    if (before) await before();
     return consentScreen(chatId, s, flow[0]);
   }
   // Состояние записей отметок — по участнику (чату), а не по сессии или прохождению: /start и /delete между
@@ -1485,17 +1505,6 @@ export function createBot({
   // Обёртка: если путь сообщения, которому передана отложенная помощь, упал (например, экран остановки снова под 429),
   // флаг возвращается — контакты придут со следующим сообщением.
   async function onMessage(msg) {
-    try { return await onMessageInner(msg); } catch (e) {
-      const now = sessions.get(msg?.chat?.id);
-      if (now?.helpRestore) now.helpPending = true;
-      throw e;
-    } finally {
-      const now = sessions.get(msg?.chat?.id);
-      if (now) now.helpRestore = false;
-    }
-  }
-
-  async function onMessageInner(msg) {
     const chatId = msg.chat.id;
     if (msg.chat.type !== 'private') return; // только личные чаты: истории не для групп
     if (admission && !admission.allowed(chatId)) return notInvited(chatId, msg);
@@ -1510,7 +1519,11 @@ export function createBot({
     // Сброс согласия — синхронно (QA PR 27, п. 1): идущая доставка сразу видит отзыв.
     // /start всегда начинает подтверждения заново: до нового согласия метрик нет, событие «start» не пишется.
     // после тишины человек чаще всего жмёт /start: не дошедшая помощь — до экранов согласия
-    if (bare === 'start') { if (s.helpPending) await tryHelp(chatId, s); s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
+    if (bare === 'start') {
+      const pending = s.helpPending; // после тишины человек чаще всего жмёт /start: помощь — до экранов согласия
+      s.stage = 'idle'; s.period = 'day';
+      return startConsent(chatId, s, pending ? () => tryHelp(chatId, s) : null);
+    }
     if (bare === 'year') {
       dropGenreAsk(s); s.stage = 'idle'; s.period = 'year';
       const logged = logMetric(chatId, 'year');
@@ -1534,13 +1547,15 @@ export function createBot({
       return preConsent(chatId, s);
     }
     // Контакты помощи, которые не дошли после сбоя «Монтирую…» на тяжёлом рассказе, — первыми в ответ на следующее
-    // спокойное сообщение. Тревожное или срочное (своё, продолжение, подпись к голосовому) помощь или экран остановки
-    // покажет само, первым и один раз. Не дошли снова — попробуем при следующем.
+    // спокойное сообщение, один раз.
+    // Тревожное, срочное, запрещённое ранее и голосовое без подписи (текст ещё неизвестен) — флаг остаётся: помощь
+    // или экран остановки покажет путь сообщения (доставка снимет флаг), иначе — следующее сообщение.
     // Во время доставки ролика — не здесь: удержание доставки ставится синхронно, до первого await (duringRender).
     if (s.helpPending && !busy) {
       const body = text || (typeof msg.caption === 'string' ? cleanInput(msg.caption).trim() : '');
-      if (assessRisk(body).level === 'none' && continuationLevel(seenStory(s), body) === 'none') await tryHelp(chatId, s);
-      else { s.helpPending = false; s.helpRestore = true; } // помощь даст путь сообщения; не дошла — флаг вернётся (onMessage)
+      const calm = body && assessRisk(body).level === 'none' && continuationLevel(seenStory(s), body) === 'none'
+        && !isBlocked(s, body) && gate.status(s.scope, body).kind !== 'safety';
+      if (calm) await tryHelp(chatId, s);
     }
 
     if (msg.voice) {

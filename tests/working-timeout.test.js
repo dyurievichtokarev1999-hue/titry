@@ -705,13 +705,14 @@ for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Obje
   });
 }
 
-function bot429() {
+const too429 = () => Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 });
+// fails — сколько отправок подряд (среди «Монтирую…» и сообщений с контактами) получают 429; по умолчанию две
+function bot429(fail = ((n) => (t) => (n > 0 && (t === TEXT.working || HELP.test(String(t))) ? (n--, true) : false))(2)) {
   const sent = [];
-  let fails = 2; // «Монтирую…» и блок помощи получают 429
   const bot = createBot({
     tg: {
       send: async (c, t) => {
-        if (fails > 0 && (t === TEXT.working || HELP.test(String(t)))) { fails--; throw Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }); }
+        if (fail(t)) throw too429();
         sent.push(String(t));
       },
       action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
@@ -754,50 +755,41 @@ test('429: после тишины /start — не дошедшая помощь
 });
 
 test('429 на «Монтирую…» и на помощи (тяжёлый рассказ): контакты помощи первыми в ответ на следующее сообщение, один раз', async () => {
-  const sent = [];
-  let fails = 2; // «Монтирую…» и блок помощи получают 429
-  const bot = createBot({
-    tg: {
-      send: async (c, t) => {
-        if (fails > 0 && (t === TEXT.working || HELP.test(String(t)))) { fails--; throw Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }); }
-        sent.push(String(t));
-      },
-      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
-    },
-    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
-    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
-    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
-  });
-  const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
-  await say('Утром я пила чай. Без кофе мне не жить. И без тебя тоже.');
-  assert.deepEqual(sent, [], 'при 429 ничего не дошло');
-  assert.equal(bot.sessions.get(chat.id).helpPending, true);
-  await say('Вечером я переставила лампу. Потом я читала книгу.');
-  assert.ok(HELP.test(sent[0]), 'первым — блок помощи');
-  assert.equal(sent.filter((t) => HELP.test(t)).length, 1, 'ровно один раз');
-  assert.equal(bot.sessions.get(chat.id).helpPending, false);
+  const b = bot429();
+  await b.say(HEAVY429);
+  assert.deepEqual(b.sent, [], 'при 429 ничего не дошло');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, true);
+  await b.say('Вечером я переставила лампу. Потом я читала книгу.');
+  assert.ok(HELP.test(b.sent[0]), 'первым — блок помощи');
+  assert.equal(b.sent.filter((x) => HELP.test(x)).length, 1, 'ровно один раз');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
 });
 
-test('429 и на экране остановки: флаг отложенной помощи возвращается — контакты придут со следующим сообщением', async () => {
-  const sent = [];
-  let fails = 3; // «Монтирую…», блок помощи и экран остановки получают 429
-  const bot = createBot({
-    tg: {
-      send: async (c, t) => {
-        if (fails > 0 && (t === TEXT.working || HELP.test(String(t)))) { fails--; throw Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 }); }
-        sent.push(String(t));
-      },
-      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
-    },
-    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
-    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
-    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
-  });
-  const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
-  await say(HEAVY429);
-  await say('Сегодня я хочу умереть.');
-  assert.deepEqual(sent, [], 'ничего не дошло');
-  assert.equal(bot.sessions.get(chat.id).helpPending, true, 'флаг вернулся');
-  await say('Вечером я читала книгу.');
-  assert.ok(sent.some((t) => HELP.test(t)), 'контакты пришли');
+test('429 и на экране остановки: флаг остаётся — контакты придут со следующим сообщением', async () => {
+  const b = bot429(((n) => (x) => (n > 0 && (x === TEXT.working || HELP.test(String(x))) ? (n--, true) : false))(3));
+  await b.say(HEAVY429);
+  await b.say('Сегодня я хочу умереть.');
+  assert.deepEqual(b.sent, [], 'ничего не дошло');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, true, 'флаг остался');
+  await b.say('Вечером я читала книгу.');
+  assert.ok(b.sent.some((x) => HELP.test(x)), 'контакты пришли');
+});
+
+test('429: тяжёлый рассказ ещё раз, «Монтирую…» снова 429, но помощь дошла — следующее спокойное сообщение помощи не повторяет', async () => {
+  let k = 0;
+  // 1-й «Монтирую…», 1-я помощь, 2-й «Монтирую…» — 429; остальное доходит
+  const b = bot429((x) => { if (x === TEXT.working || HELP.test(String(x))) { k++; return k <= 3; } return false; });
+  await b.say(HEAVY429);
+  await b.say(HEAVY429);
+  await b.say('Вечером я читала книгу.');
+  const lead = helpMessage('concern').split('\n')[0];
+  assert.equal(b.sent.filter((x) => x.includes(lead)).length, 1, 'помощь — ровно один раз');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
+});
+
+test('429: два спокойных сообщения подряд, пока помощь не отправлена, — помощь одна', async () => {
+  const b = bot429();
+  await b.say(HEAVY429);
+  await Promise.all([b.say('Вечером я читала книгу.'), b.say('Потом я пила чай.')]);
+  assert.equal(b.sent.filter((x) => HELP.test(x)).length, 1);
 });
