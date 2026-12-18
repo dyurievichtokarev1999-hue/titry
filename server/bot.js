@@ -929,7 +929,8 @@ export function createBot({
     // ключи всех несостоявшихся рассказов: поздняя остановка первого не теряется при повторном сбое
     s.failedKey = [...(again ? s.failedKey : []), storyKey(s.originalStory || s.story)];
     s.story = s.originalStory = s.overflow = null;
-    if (heavy) await sendSafe(chatId, helpMessage('concern'));
+    // помощь не дошла (например, Telegram 429 сразу после 429) — покажем её первой при следующем сообщении человека
+    if (heavy) { try { await tg.send(chatId, helpMessage('concern')); } catch (err) { logError('send', err); s.helpPending = true; } }
     // пока шла помощь, могли прийти остановка новой попытки или /delete: старое «пришли ещё раз» уже не к месту (QA PR 60)
     if (!sameConsent(chatId, s, cycle) || s.draftId !== gen) return;
     if (!e?.status || e.status === 200 || e.status >= 500) await sendSafe(chatId, TEXT.workingLost);
@@ -1510,6 +1511,12 @@ export function createBot({
       const caption = msg.voice && typeof msg.caption === 'string' ? cleanInput(msg.caption).trim() : '';
       if (assessRisk(text || caption).level === 'urgent') return tg.send(chatId, helpMessage('urgent'));
       return preConsent(chatId, s);
+    }
+    // Контакты помощи, которые не дошли после сбоя «Монтирую…» на тяжёлом рассказе, — первыми в ответ на следующее
+    // сообщение (при явной опасности их и так покажет экран остановки). Не дошли снова — попробуем при следующем.
+    if (s.helpPending) {
+      s.helpPending = false;
+      if (assessRisk(text).level !== 'urgent') { try { await tg.send(chatId, helpMessage('concern')); } catch (err) { logError('send', err); s.helpPending = true; } }
     }
 
     if (msg.voice) {
