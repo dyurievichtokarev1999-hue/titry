@@ -793,3 +793,46 @@ test('429: два спокойных сообщения подряд, пока �
   await Promise.all([b.say('Вечером я читала книгу.'), b.say('Потом я пила чай.')]);
   assert.equal(b.sent.filter((x) => HELP.test(x)).length, 1);
 });
+
+// QA PR 62 (bada7f4): спокойное сообщение ждёт отложенную помощь, тем временем /start (с новым согласием или без него)
+// или /delete — старое сообщение в новый цикл не идёт: draft не вызывается, рассказа в сессии нет.
+for (const [name, act, real] of [
+  ['новое согласие', (say) => say('/start'), false],
+  ['/start без нового согласия', (say) => say('/start'), true],
+  ['/delete', (say) => say('/delete'), false],
+]) {
+  test(`QA PR 62 (${name}): отложенная помощь, смена согласия — старое сообщение не идёт в черновик`, async () => {
+    const CALM = 'Вечером я переставила лампу. Потом я читала книгу.';
+    const drafts = [];
+    let fails = 2, release, started = false;
+    const gate = new Promise((r) => { release = r; });
+    const make = real ? realCreateBot : createBot;
+    const bot = make({
+      tg: {
+        send: async (c, t) => {
+          const hit = t === TEXT.working || t === helpMessage('concern'); // экраны согласия тоже упоминают помощь
+          if (hit && fails > 0) { fails--; throw too429(); }
+          if (t === helpMessage('concern') && !started) { started = true; await gate; }
+        },
+        action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+      },
+      admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+      metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+      draft: (story, o) => { drafts.push(story); return makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }); },
+    });
+    const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
+    if (real) await passConsent(bot.handleUpdate, chat, { sessions: () => bot.sessions });
+    await say(HEAVY429);
+    assert.equal(bot.sessions.get(chat.id).helpPending, true);
+    const before = drafts.length;
+    const calm = say(CALM);
+    for (let i = 0; i < 1000 && !started; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(started, 'помощь отправляется');
+    await act(say);
+    release(); await calm;
+    assert.equal(drafts.length, before, 'старое сообщение в черновик не пошло');
+    assert.ok(!drafts.some((d) => d.includes('лампу')));
+    const s = bot.sessions.get(chat.id);
+    assert.ok(!s?.story?.includes('лампу'), 'рассказа старого сообщения в сессии нет');
+  });
+}

@@ -1556,7 +1556,12 @@ export function createBot({
       const body = text || (typeof msg.caption === 'string' ? cleanInput(msg.caption).trim() : '');
       const calm = body && assessRisk(body).level === 'none' && continuationLevel(seenStory(s), body) === 'none'
         && !isBlocked(s, body) && gate.status(s.scope, body).kind !== 'safety';
-      if (calm) await tryHelp(chatId, s);
+      if (calm) {
+        await tryHelp(chatId, s);
+        // Пока шла помощь, согласие могли отозвать или пройти заново (/start, /delete): старое сообщение — по правилам
+        // до 6Ж, в новый цикл не идёт (QA PR 62 bada7f4).
+        if (!sameConsent(chatId, s, cycle)) return outsideConsent(chatId, s, body);
+      }
     }
 
     if (msg.voice) {
@@ -1723,7 +1728,7 @@ export function createBot({
     }
     // короткий ответ на вопрос о жанре («комедия») жанр не выбирает: вопрос с кнопками ещё раз, рассказ остаётся
     if (body.length < 12) return s.stage === 'genre' && s.genreAsk ? shortText(chatId, s, body, TEXT.genreAsk, { reply_markup: genreKeyboard(s.genreAsk.token) }) : shortText(chatId, s, body);
-    return handleStory(chatId, s, body, 'text');
+    return handleStory(chatId, s, body, 'text', cycle);
   }
 
   // Короткий текст (< 12 знаков; PR 15): локальный фильтр ≠ none → путь рассказа (остановка и помощь, без «подробнее»);
