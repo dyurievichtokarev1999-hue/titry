@@ -226,20 +226,23 @@ test('QA 33192c8: снимок каталога — нет поставщика 
   await assert.rejects(snapshotFetch(dir)('https://openrouter.ai/api/v1/chat/completions', {}));
 });
 
-test('меньше двух моделей с известной ценой — сравнения нет: ни одного платного вызова, учёт байт в байт тот же, старая таблица заменена', async () => {
-  let sent = 0;
-  const out = await tmp();
-  const ledger = JSON.stringify({ spent: 1, calls: 5, maxCost: 0, pending: 0, stopped: null });
-  await fs.writeFile(path.join(out, 'spent.json'), ledger);
-  await fs.writeFile(path.join(out, 'results.json'), '{"old":true}');
-  await fs.writeFile(path.join(out, 'table.md'), 'старая таблица');
-  const r = await run({ log: quiet, outDir: out,
-    fetchImpl: fakeOpenRouter({ endpoints: { 'qwen/qwen3-8b': [], 'qwen/qwen3-14b': [{ tag: 'p', pricing: { prompt: '0', completion: '0', request: '0' } }] }, onRequest: () => { sent++; } }) });
-  assert.equal(r.stopped, 'too_few_models');
-  assert.equal(sent, 0);
-  assert.equal(await fs.readFile(path.join(out, 'spent.json'), 'utf8'), ledger);
-  await assert.rejects(fs.stat(path.join(out, 'results.json')), { code: 'ENOENT' });
-  assert.match(await fs.readFile(path.join(out, 'table.md'), 'utf8'), /^Сравнения нет: моделей с известной ценой 1[\s\S]*Пропуск qwen\/qwen3-8b: нет поставщика/);
+test('меньше двух моделей с известной ценой (0 и 1) — сравнения нет: ни одного платного вызова, учёт байт в байт тот же, старые таблица и слепая выдача убраны', async () => {
+  const ready = { prompt: '0', completion: '0', request: '0' };
+  for (const [n, endpoints] of [[0, { 'qwen/qwen3-8b': [], 'qwen/qwen3-14b': [] }], [1, { 'qwen/qwen3-8b': [], 'qwen/qwen3-14b': [{ tag: 'p', pricing: ready }] }]]) {
+    let sent = 0;
+    const out = await tmp();
+    const ledger = JSON.stringify({ spent: 1, calls: 7, maxCost: 0, pending: 0, stopped: null });
+    await fs.writeFile(path.join(out, 'spent.json'), ledger);
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await fs.writeFile(path.join(out, f), '{"old":true}');
+    await fs.writeFile(path.join(out, 'table.md'), 'старая таблица');
+    const r = await run({ log: quiet, outDir: out, fetchImpl: fakeOpenRouter({ endpoints, onRequest: () => { sent++; } }) });
+    assert.equal(r.stopped, 'too_few_models', `готовых ${n}`);
+    assert.equal(sent, 0);
+    assert.equal(await fs.readFile(path.join(out, 'spent.json'), 'utf8'), ledger);
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await assert.rejects(fs.stat(path.join(out, f)), { code: 'ENOENT' }, f);
+    assert.match(await fs.readFile(path.join(out, 'table.md'), 'utf8'), new RegExp(`^Сравнения нет: моделей с известной ценой ${n}[\\s\\S]*Пропуск qwen\\/qwen3-8b: нет поставщика`));
+    await assert.rejects(fs.stat(path.join(out, 'spent.lock')), { code: 'ENOENT' });
+  }
 });
 
 test('снимок: нет файла поставщиков — «цены поставщиков не получены», а не «нет поставщика»; нет каталога — ошибка; HTTP-ошибка — не «нет поставщика»', async () => {

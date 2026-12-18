@@ -436,7 +436,8 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   if (found.length < minModels) {
     log({ stop: 'too_few_models', ready: found.length });
     // старая таблица не должна выглядеть свежей: в table.md — причины, results.json прошлого запуска убирается
-    await fs.rm(path.join(outDir, 'results.json'), { force: true });
+    // и слепая выдача прошлого запуска: критик не должен оценить старые ответы как свежие (QA 18.12)
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await fs.rm(path.join(outDir, f), { force: true });
     await fs.writeFile(path.join(outDir, 'table.md'), [`Сравнения нет: моделей с известной ценой ${found.length}, нужно не меньше ${minModels}.`,
       ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`), `Нет в каталоге: ${missing.join(', ') || '—'}`].join('\n'));
     return { table: [], stopped: 'too_few_models', ledger, missing, excluded, skipped };
