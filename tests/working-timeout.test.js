@@ -796,14 +796,15 @@ test('429: два спокойных сообщения подряд, пока �
 
 // QA PR 62 (bada7f4): спокойное сообщение ждёт отложенную помощь, тем временем /start (с новым согласием или без него)
 // или /delete — старое сообщение в новый цикл не идёт: draft не вызывается, рассказа в сессии нет.
-for (const [name, act, real] of [
+for (const [name, act, real, CALM = 'Вечером я переставила лампу. Потом я читала книгу.'] of [
   ['новое согласие', (say) => say('/start'), false],
   ['/start без нового согласия', (say) => say('/start'), true],
   ['/delete', (say) => say('/delete'), false],
+  ['новое согласие, короткое сообщение', (say) => say('/start'), false, 'Пила лампу.'], // путь shortText
 ]) {
   test(`QA PR 62 (${name}): отложенная помощь, смена согласия — старое сообщение не идёт в черновик`, async () => {
-    const CALM = 'Вечером я переставила лампу. Потом я читала книгу.';
     const drafts = [];
+    const sent = [];
     let fails = 2, release, started = false;
     const gate = new Promise((r) => { release = r; });
     const make = real ? realCreateBot : createBot;
@@ -813,6 +814,7 @@ for (const [name, act, real] of [
           const hit = t === TEXT.working || t === helpMessage('concern'); // экраны согласия тоже упоминают помощь
           if (hit && fails > 0) { fails--; throw too429(); }
           if (t === helpMessage('concern') && !started) { started = true; await gate; }
+          sent.push(String(t));
         },
         action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
       },
@@ -829,7 +831,9 @@ for (const [name, act, real] of [
     for (let i = 0; i < 1000 && !started; i++) await new Promise((r) => setImmediate(r));
     assert.ok(started, 'помощь отправляется');
     await act(say);
+    const mark = sent.length;
     release(); await calm;
+    assert.ok(!sent.slice(mark).includes(TEXT.more), 'старое короткое сообщение не получает «подробнее» в новом цикле');
     assert.equal(drafts.length, before, 'старое сообщение в черновик не пошло');
     assert.ok(!drafts.some((d) => d.includes('лампу')));
     const s = bot.sessions.get(chat.id);
