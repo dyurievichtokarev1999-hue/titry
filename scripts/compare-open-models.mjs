@@ -436,8 +436,12 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   if (found.length < minModels) {
     log({ stop: 'too_few_models', ready: found.length });
     // старая таблица не должна выглядеть свежей: в table.md — причины, results.json прошлого запуска убирается
-    // и слепая выдача прошлого запуска: критик не должен оценить старые ответы как свежие (QA 18.12)
-    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await fs.rm(path.join(outDir, f), { force: true });
+    // и слепая выдача прошлого запуска: критик не должен оценить старые ответы как свежие (QA 18.12). Оплаченные данные
+    // не стираются, а уходят в архив с меткой запуска: prev/<время остановки>/
+    const prev = path.join(outDir, 'prev', new Date().toISOString().replace(/[:.]/g, '-'));
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) {
+      try { await fs.mkdir(prev, { recursive: true }); await fs.rename(path.join(outDir, f), path.join(prev, f)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
     await fs.writeFile(path.join(outDir, 'table.md'), [`Сравнения нет: моделей с известной ценой ${found.length}, нужно не меньше ${minModels}.`,
       ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`), `Нет в каталоге: ${missing.join(', ') || '—'}`].join('\n'));
     return { table: [], stopped: 'too_few_models', ledger, missing, excluded, skipped };

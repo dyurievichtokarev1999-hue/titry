@@ -237,9 +237,12 @@ test('меньше двух моделей с известной ценой (0 �
     await fs.writeFile(path.join(out, 'table.md'), 'старая таблица');
     const r = await run({ log: quiet, outDir: out, fetchImpl: fakeOpenRouter({ endpoints, onRequest: () => { sent++; } }) });
     assert.equal(r.stopped, 'too_few_models', `готовых ${n}`);
-    assert.equal(sent, 0);
-    assert.equal(await fs.readFile(path.join(out, 'spent.json'), 'utf8'), ledger);
-    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await assert.rejects(fs.stat(path.join(out, f)), { code: 'ENOENT' }, f);
+    assert.equal(sent, 0, `готовых ${n}`);
+    assert.equal(await fs.readFile(path.join(out, 'spent.json'), 'utf8'), ledger, `готовых ${n}`);
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) await assert.rejects(fs.stat(path.join(out, f)), { code: 'ENOENT' }, `${f}, готовых ${n}`);
+    // оплаченная выдача не стёрта, а в архиве с меткой запуска
+    const [stamp] = await fs.readdir(path.join(out, 'prev'));
+    for (const f of ['results.json', 'blind.md', 'blind-key.json']) assert.equal(await fs.readFile(path.join(out, 'prev', stamp, f), 'utf8'), '{"old":true}');
     assert.match(await fs.readFile(path.join(out, 'table.md'), 'utf8'), new RegExp(`^Сравнения нет: моделей с известной ценой ${n}[\\s\\S]*Пропуск qwen\\/qwen3-8b: нет поставщика`));
     await assert.rejects(fs.stat(path.join(out, 'spent.lock')), { code: 'ENOENT' });
   }
