@@ -728,7 +728,11 @@ export function createBot({
     revokeMarks(chatId);
     // cycle — метка этого прохождения в кнопках: кнопка со старого экрана (до /start, /delete, перезапуска) не засчитывается.
     s.consent = { step: flow[0], given: {}, notified: null, cycle: crypto.randomBytes(4).toString('hex') };
-    if (before) await before();
+    if (before) {
+      const c = s.consent;
+      await before();
+      if (sessions.get(chatId) !== s || s.consent !== c) return; // за время отправки пришли /delete или новый /start
+    }
     return consentScreen(chatId, s, flow[0]);
   }
   // Состояние записей отметок — по участнику (чату), а не по сессии или прохождению: /start и /delete между
@@ -1502,8 +1506,6 @@ export function createBot({
     return tg.send(chatId, TEXT.notInvited);
   }
 
-  // Обёртка: если путь сообщения, которому передана отложенная помощь, упал (например, экран остановки снова под 429),
-  // флаг возвращается — контакты придут со следующим сообщением.
   async function onMessage(msg) {
     const chatId = msg.chat.id;
     if (msg.chat.type !== 'private') return; // только личные чаты: истории не для групп
@@ -1518,7 +1520,6 @@ export function createBot({
     const bare = cmd && !cmd.tail && KNOWN_COMMANDS.has(cmd.name) ? cmd.name : null; // «/DELETE», «/delete@бот» — как «/delete»
     // Сброс согласия — синхронно (QA PR 27, п. 1): идущая доставка сразу видит отзыв.
     // /start всегда начинает подтверждения заново: до нового согласия метрик нет, событие «start» не пишется.
-    // после тишины человек чаще всего жмёт /start: не дошедшая помощь — до экранов согласия
     if (bare === 'start') {
       const pending = s.helpPending; // после тишины человек чаще всего жмёт /start: помощь — до экранов согласия
       s.stage = 'idle'; s.period = 'day';
