@@ -686,8 +686,15 @@ export function createBot({
   // Новое поколение draftId: начатый черновик больше не покажется. Запреты safety (s.blocked) не трогаем.
   // forgotGen — поколение сброшенного черновика: его опасный ответ модели всё равно показывает экран остановки.
   // Во время доставки ролика сброс откладывается до её конца (forgetAfter, см. doRender).
+  // Контакты помощи уровня concern; не дошли (например, Telegram 429) — helpPending: покажем при следующем сообщении.
+  // Флаг ставится до отправки: сообщение, пришедшее, пока отправка висит под 429, уже видит его.
+  const tryHelp = async (chatId, s) => {
+    s.helpPending = true;
+    try { await tg.send(chatId, helpMessage('concern')); s.helpPending = false; } catch (err) { logError('send', err); }
+  };
   const forgetStory = (s) => {
     dropGenreAsk(s);
+    s.helpPending = false; // отказ, /start: ожидающая помощь не переносится в новый цикл согласия
     s.failedStory = s.failedKey = s.failedAt = null; // несостоявшийся рассказ доставке не нужен — стирается сразу (решение 08.12)
     if (s.delivering) { s.forgetAfter = true; s.forgetGen = s.draftId; return; }
     s.forgetAfter = false;
@@ -930,7 +937,7 @@ export function createBot({
     s.failedKey = [...(again ? s.failedKey : []), storyKey(s.originalStory || s.story)];
     s.story = s.originalStory = s.overflow = null;
     // помощь не дошла (например, Telegram 429 сразу после 429) — покажем её первой при следующем сообщении человека
-    if (heavy) { try { await tg.send(chatId, helpMessage('concern')); } catch (err) { logError('send', err); s.helpPending = true; } }
+    if (heavy) await tryHelp(chatId, s);
     // пока шла помощь, могли прийти остановка новой попытки или /delete: старое «пришли ещё раз» уже не к месту (QA PR 60)
     if (!sameConsent(chatId, s, cycle) || s.draftId !== gen) return;
     if (!e?.status || e.status === 200 || e.status >= 500) await sendSafe(chatId, TEXT.workingLost);
@@ -1475,7 +1482,20 @@ export function createBot({
     return tg.send(chatId, TEXT.notInvited);
   }
 
+  // Обёртка: если путь сообщения, которому передана отложенная помощь, упал (например, экран остановки снова под 429),
+  // флаг возвращается — контакты придут со следующим сообщением.
   async function onMessage(msg) {
+    try { return await onMessageInner(msg); } catch (e) {
+      const now = sessions.get(msg?.chat?.id);
+      if (now?.helpRestore) now.helpPending = true;
+      throw e;
+    } finally {
+      const now = sessions.get(msg?.chat?.id);
+      if (now) now.helpRestore = false;
+    }
+  }
+
+  async function onMessageInner(msg) {
     const chatId = msg.chat.id;
     if (msg.chat.type !== 'private') return; // только личные чаты: истории не для групп
     if (admission && !admission.allowed(chatId)) return notInvited(chatId, msg);
@@ -1489,7 +1509,8 @@ export function createBot({
     const bare = cmd && !cmd.tail && KNOWN_COMMANDS.has(cmd.name) ? cmd.name : null; // «/DELETE», «/delete@бот» — как «/delete»
     // Сброс согласия — синхронно (QA PR 27, п. 1): идущая доставка сразу видит отзыв.
     // /start всегда начинает подтверждения заново: до нового согласия метрик нет, событие «start» не пишется.
-    if (bare === 'start') { s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
+    // после тишины человек чаще всего жмёт /start: не дошедшая помощь — до экранов согласия
+    if (bare === 'start') { if (s.helpPending) await tryHelp(chatId, s); s.stage = 'idle'; s.period = 'day'; return startConsent(chatId, s); }
     if (bare === 'year') {
       dropGenreAsk(s); s.stage = 'idle'; s.period = 'year';
       const logged = logMetric(chatId, 'year');
@@ -1513,10 +1534,13 @@ export function createBot({
       return preConsent(chatId, s);
     }
     // Контакты помощи, которые не дошли после сбоя «Монтирую…» на тяжёлом рассказе, — первыми в ответ на следующее
-    // сообщение (при явной опасности их и так покажет экран остановки). Не дошли снова — попробуем при следующем.
-    if (s.helpPending) {
-      s.helpPending = false;
-      if (assessRisk(text).level !== 'urgent') { try { await tg.send(chatId, helpMessage('concern')); } catch (err) { logError('send', err); s.helpPending = true; } }
+    // спокойное сообщение. Тревожное или срочное (своё, продолжение, подпись к голосовому) помощь или экран остановки
+    // покажет само, первым и один раз. Не дошли снова — попробуем при следующем.
+    // Во время доставки ролика — не здесь: удержание доставки ставится синхронно, до первого await (duringRender).
+    if (s.helpPending && !busy) {
+      const body = text || (typeof msg.caption === 'string' ? cleanInput(msg.caption).trim() : '');
+      if (assessRisk(body).level === 'none' && continuationLevel(seenStory(s), body) === 'none') await tryHelp(chatId, s);
+      else { s.helpPending = false; s.helpRestore = true; } // помощь даст путь сообщения; не дошла — флаг вернётся (onMessage)
     }
 
     if (msg.voice) {
