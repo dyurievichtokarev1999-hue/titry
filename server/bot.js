@@ -884,7 +884,8 @@ export function createBot({
     // «Монтирую…» и смена поколения оставляли его без экрана остановки).
     if (urgentLocal) {
       const repeat = isBlocked(s, story) || gate.status(s.scope, story).kind === 'safety';
-      return stopForSafety(chatId, s, 'urgent', { at: cont === 'urgent' || (prevStory && !repeat) ? 'continuation' : repeat ? 'repeat' : 'story' }, cycle);
+      // несостоявшийся рассказ (failed) — не рассказ в работе: собственный urgent нового сообщения — 'story', не продолжение
+      return stopForSafety(chatId, s, 'urgent', { at: cont === 'urgent' || (prevStory && !failed && !repeat) ? 'continuation' : repeat ? 'repeat' : 'story' }, cycle);
     }
     const prior = gate.status(s.scope, story);
     if (isBlocked(s, story) || prior.kind === 'safety') {
@@ -924,7 +925,9 @@ export function createBot({
     s.stage = 'idle';
     // повторный сбой на тревожном продолжении: прежний несостоявшийся рассказ не теряется
     const again = Boolean(s.story && s.failedStory);
-    s.failedStory = again ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s);
+    // повторные сбои не растят его без конца: хвост из двух полных сообщений (каждое не длиннее STORY_MAX) — проверке
+    // продолжения нужна последняя часть, модельной — последняя фраза прежнего рассказа
+    s.failedStory = (again ? `${s.failedStory}\n${seenStory(s)}` : seenStory(s)).slice(-2 * STORY_MAX);
     if (!again) s.failedAt = Date.now(); // срок — от первого сбоя: повторный его не продлевает
     // ключи всех несостоявшихся рассказов: поздняя остановка первого не теряется при повторном сбое
     s.failedKey = [...(again ? s.failedKey : []), storyKey(s.originalStory || s.story)];
