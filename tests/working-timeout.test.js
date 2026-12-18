@@ -464,7 +464,8 @@ test('code-review PR 58: несостоявшийся рассказ стира�
 
 // ── Стык PR 59 (срочная остановка до любых отправок) и PR 58 (несостоявшийся рассказ только для проверки) ──
 test('стык PR 59 и PR 58: после сбоя «Монтирую…» срочное сообщение и срочное продолжение — остановка до отправок, рассказ стирается', async () => {
-  for (const [next, at] of [['Сегодня я хочу умереть. Потом пила чай.', 'continuation'], ['и таблетками', 'continuation']]) {
+  // собственный urgent после сбоя — 'story' (несостоявшийся рассказ не в работе), срочное продолжение — 'continuation'
+  for (const [next, at] of [['Сегодня я хочу умереть. Потом пила чай.', 'story'], ['и таблетками', 'continuation']]) {
     const events = [];
     const attempts = [];
     let fail = true;
@@ -704,3 +705,17 @@ for (const [name, fail] of [['таймаут', timeoutError], ['502', () => Obje
     assert.deepEqual(b.sent.slice(1), [TEXT.workingLost]);
   });
 }
+
+test('повторные сбои на тревожных продолжениях не растят несостоявшийся рассказ без конца: хвост не длиннее двух сообщений, последняя фраза на месте', async () => {
+  const { STORY_MAX } = await import('../server/draft.js');
+  const b = setup({ fail: timeoutError });
+  await b.say('Утром я пила чай. Отравлюсь шавермой.');
+  // каждое — тревожное продолжение прежнего, почти предельной длины
+  const long = `и хватит. ${'Днём я гуляла в парке с собакой. '.repeat(Math.floor((STORY_MAX - 200) / 34))}Отравлюсь шавермой.`;
+  for (let i = 0; i < 4; i++) { b.armFail(); await b.say(long); }
+  const fs0 = b.s().failedStory;
+  assert.ok(fs0.length <= 2 * STORY_MAX, `длина ${fs0.length}`);
+  assert.ok(fs0.endsWith('Отравлюсь шавермой.'), 'последняя фраза — для проверки продолжения');
+  await b.say('и таблетками');
+  assert.equal(b.s().verdict, 'blocked', 'срочное продолжение по хвосту по-прежнему останавливает');
+});
