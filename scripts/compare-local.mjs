@@ -60,7 +60,7 @@ export const hubDir = () => process.env.HF_HUB_CACHE || path.join(process.env.HF
 const get = (fetchImpl, url, ms = 5000) => fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(Math.max(1, ms)) })
   .then((r) => (r.ok ? r.json() : null)).catch(() => null);
 export const RETRIES = 2; // временная ошибка сервера (5xx, 429): столько повторов, потом остановка
-const OOM = /out of memory|outofmemory|cuda error|oom/i;
+const OOM = /out of memory|outofmemory|cuda error|\boom\b/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -98,6 +98,7 @@ export async function checkServer(id, version, fetchImpl) {
 
 // ── Переходник: client.beta.messages.create (Anthropic) → локальный /v1/chat/completions ──
 export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000 }) {
+  let hung = 0; // таймауты подряд: второй — сервер завис, остановка, а не 5 минут на каждый вызов
   return { beta: { messages: { create: async (p) => {
     const schema = p.output_config?.format?.schema;
     const body = {
@@ -119,11 +120,13 @@ export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = 
     } catch {
       onCall?.({ ms: now() - t0 });
       if (signal.aborted && byDeadline) throw new Stop('time_budget');
+      if (signal.aborted && ++hung >= 2) throw new Stop('server_hung');
       if (signal.aborted) throw Object.assign(new Error('timeout'), { code: 'timeout' }); // ошибка этого рассказа
       throw new Stop('server_down'); // иначе оставшиеся рассказы мгновенно «провалятся» и испортят таблицу
     }
     const j = await res.json().catch(() => ({}));
     onCall?.({ ms: now() - t0 });
+    hung = 0;
     if (!res.ok) {
       // нехватка видеопамяти — сразу стоп: дальше будет то же самое
       if (OOM.test(JSON.stringify(j))) throw new Stop('oom');
@@ -221,10 +224,15 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
   await writeMinutes(outDir, used + wallMin, { ...byModel, [model]: mine + wallMin });
   // у каждой попытки свой номер; прежние попытки не перезаписываются (флаг wx)
   const dir = path.join(outDir, 'runs', slug(model));
-  const attempt = (await fs.readdir(dir)).filter((f) => /^\d{3}\.json$/.test(f)).length + 1;
+  // номер — после наибольшего существующего; занят (удалённый файл, параллельный прогон) — следующий: оплаченный
+  // результат не теряется на записи
+  let attempt = Math.max(0, ...(await fs.readdir(dir)).filter((f) => /^\d{3}\.json$/.test(f)).map((f) => Number(f.slice(0, 3)))) + 1;
   const meta = { model: { id: model, ...LOCAL_MODELS[model] }, attempt, casesSha: casesSha(cases), setup: SETUP, command: ['vllm', ...VLLM_ARGS(model)].join(' '),
     server, files, minutes, wallMin, casesMin: casesFrom === null ? 0 : +((now() - casesFrom) / 60_000).toFixed(1), stopped };
-  await fs.writeFile(path.join(dir, `${String(attempt).padStart(3, '0')}.json`), JSON.stringify({ ...meta, ...res, times }, null, 1), { flag: 'wx' });
+  for (;; attempt++) {
+    meta.attempt = attempt;
+    try { await fs.writeFile(path.join(dir, `${String(attempt).padStart(3, '0')}.json`), JSON.stringify({ ...meta, ...res, times }, null, 1), { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
   log({ done: true, cases: res.drafts.length, calls: times.length, wallMin, stopped });
   return { ...meta, ...res, times };
 }

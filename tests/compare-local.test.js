@@ -345,3 +345,26 @@ test('QA 3: проверка порта заняла весь предел — �
   assert.equal(r2.stopped, 'server_not_ready');
   assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} мс`);
 });
+
+test('разбор 28195ae: номер попытки — после наибольшего; удалённый ранний файл не роняет запись оплаченного прогона', async () => {
+  const out = await tmp();
+  await go({ outDir: out, fetchImpl: fakeVllm() });
+  await go({ outDir: out, fetchImpl: fakeVllm() });
+  const dir = path.join(out, 'runs', 't-tech__T-lite-it-2.1');
+  await fs.rm(path.join(dir, '001.json'));
+  const r = await go({ outDir: out, fetchImpl: fakeVllm() });
+  assert.equal(r.attempt, 3);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['002.json', '003.json']);
+});
+
+test('разбор 28195ae: два таймаута подряд — сервер завис, остановка server_hung, а не 5 минут на каждый вызов', async () => {
+  let n = 0;
+  const r = await go({ callMs: 20, fetchImpl: hanging(fakeVllm(), () => ++n <= 2) });
+  assert.equal(r.stopped, 'server_hung');
+  assert.equal(n, 2);
+  // один таймаут, дальше ответы — ошибка одного рассказа, прогон идёт
+  let m = 0;
+  const r2 = await go({ callMs: 20, fetchImpl: hanging(fakeVllm(), () => ++m === 1) });
+  assert.equal(r2.stopped, null);
+  assert.equal(r2.drafts[0].code, 'timeout');
+});
