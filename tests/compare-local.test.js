@@ -34,7 +34,7 @@ test('ровно 32 разрешённых рассказа, черновик и
   assert.equal(c.cmd, 'vllm');
   assert.deepEqual(c.args, VLLM_ARGS(TL));
   const a = c.args.join(' ');
-  for (const x of [`--revision ${LOCAL_MODELS[TL].revision}`, '--dtype bfloat16', '--max-model-len 32768', '--max-num-seqs 1', '--host 127.0.0.1']) assert.ok(a.includes(x), x);
+  for (const x of [`--revision ${LOCAL_MODELS[TL].revision}`, `--tokenizer-revision ${LOCAL_MODELS[TL].revision}`, '--dtype bfloat16', '--max-model-len 32768', '--max-num-seqs 1', '--host 127.0.0.1']) assert.ok(a.includes(x), x);
   assert.ok(!/quantiz|kv-cache-dtype|enable-log-requests/.test(a));
   assert.equal(c.opts.stdio, 'ignore', 'журнал запросов vLLM с рассказами никуда не пишется');
   assert.ok(c.killed, 'сервер остановлен после прогона');
@@ -67,19 +67,29 @@ test('сверки до первого рассказа: допуск модел
   }
 });
 
-test('предел минут: на модель не больше MAX_MINUTES, сумма по моделям не больше MAX_TOTAL_MINUTES', async () => {
+test('предел минут: на модель не больше MAX_MINUTES, сумма — не больше MAX_TOTAL_MINUTES; резерв до запуска', async () => {
   assert.ok(MAX_MINUTES <= 90 && MAX_TOTAL_MINUTES <= 180);
   const out = await tmp();
+  const setUsed = (used) => fs.writeFile(path.join(out, 'minutes.json'), JSON.stringify({ used }));
+  const usedNow = async () => JSON.parse(await fs.readFile(path.join(out, 'minutes.json'), 'utf8')).used;
   await fs.mkdir(path.join(out, 'runs'), { recursive: true });
-  await fs.writeFile(path.join(out, 'minutes.json'), JSON.stringify({ used: 100 }));
-  const sent = [];
-  assert.equal(await codeOf(go({ outDir: out, minutes: 90, fetchImpl: fakeVllm({ onRequest: (x) => sent.push(x) }) })), 'total_budget');
-  assert.equal(sent.length, 0);
-  // 100 + 80 = 180 — можно; учёт растёт на фактическое время
+  // остаток 80 мин при --minutes=90 — прогон урезан до остатка, а не отказ; учёт — по факту
+  await setUsed(100);
   const clock = { t: 0 };
-  await go({ outDir: out, minutes: 80, now: () => clock.t, fetchImpl: fakeVllm({ ms: 1000, now: clock }) });
-  const used = JSON.parse(await fs.readFile(path.join(out, 'minutes.json'), 'utf8')).used;
+  const r = await go({ outDir: out, minutes: 90, now: () => clock.t, fetchImpl: fakeVllm({ ms: 1000, now: clock }) });
+  assert.equal(r.minutes, 80);
+  assert.equal(r.stopped, null);
+  const used = await usedNow();
   assert.ok(used > 100 && used <= 102, String(used));
+  // общий предел исчерпан — отказ без запуска сервера
+  await setUsed(180);
+  const spawned = [];
+  assert.equal(await codeOf(go({ outDir: out, spawnImpl: fakeSpawn(spawned), fetchImpl: fakeVllm() })), 'total_budget');
+  assert.equal(spawned.length, 0);
+  // процесс упал посреди прогона (ошибка не Stop) — резерв на всё время уже записан до запуска
+  await setUsed(0);
+  await assert.rejects(go({ outDir: out, minutes: 30, fetchImpl: fakeVllm(), weights: async () => { throw new Error('crash'); } }));
+  assert.equal(await usedNow(), 30);
 });
 
 async function hub(id, revs, { blob = 'b'.repeat(64), tok = 'c'.repeat(40), weightsFile = true, extra = [] } = {}) {
@@ -166,7 +176,8 @@ test('упавший сервер — остановка server_down, а не «
   assert.equal(r.stopped, 'server_down');
   assert.equal(r.drafts.length, 10);
   assert.ok(r.drafts.every((d) => d.json), 'в результате только настоящие ответы');
-  const rejecting = async (url, init) => (String(url).endsWith('/chat/completions') ? { ok: false, status: 400, json: async () => ({}) } : base(url, init));
+  const base2 = fakeVllm(); // новый «сервер»: у прежнего порт уже занят
+  const rejecting = async (url, init) => (String(url).endsWith('/chat/completions') ? { ok: false, status: 400, json: async () => ({}) } : base2(url, init));
   const r2 = await go({ fetchImpl: rejecting });
   assert.equal(r2.stopped, 'request_rejected');
   assert.equal(r2.drafts.length, 1);
@@ -194,4 +205,26 @@ test('отчёт: меньше двух моделей — нет сравнен
   assert.deepEqual(Object.values(key).sort(), [TL, YA].sort());
   const md = await fs.readFile(path.join(out, 'table.md'), 'utf8');
   assert.ok(md.includes(LOCAL_MODELS[YA].revision.slice(0, 12)));
+});
+
+test('порт 8000 уже занят чужим сервером — отказ port_busy, свой vLLM не запускается, рассказов нет', async () => {
+  const spawned = [];
+  const sent = [];
+  // fakeVllm отвечает с первого же опроса — как сервер, оставшийся от ручного запуска
+  assert.equal(await codeOf(go({ spawnImpl: fakeSpawn(spawned), fetchImpl: fakeVllm({ busy: true, onRequest: (x) => sent.push(x) }) })), 'port_busy');
+  assert.equal(spawned.length, 0);
+  assert.equal(chats(sent).length, 0);
+});
+
+test('Ctrl-C: остановка interrupted после текущего вызова, частичный результат и время сохранены', async () => {
+  let stop = false;
+  let n = 0;
+  const base = fakeVllm();
+  const f = async (url, init) => { if (String(url).endsWith('/chat/completions') && ++n === 7) stop = true; return base(url, init); };
+  const out = await tmp();
+  const r = await go({ outDir: out, interrupted: () => stop, fetchImpl: f });
+  assert.equal(r.stopped, 'interrupted');
+  assert.ok(r.drafts.length >= 3 && r.drafts.length <= 4, String(r.drafts.length));
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
+  assert.equal(saved.stopped, 'interrupted');
 });
