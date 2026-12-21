@@ -12,7 +12,7 @@ const quiet = () => {};
 const TL = 't-tech/T-lite-it-2.1';
 const YA = 'yandex/YandexGPT-5-Lite-8B-instruct';
 const W = async () => ({ 'model.safetensors': 'a'.repeat(64) });
-const go = async (o) => runLocal({ model: TL, vllmVersion: FAKE_VERSION, log: quiet, weights: W, spawnImpl: fakeSpawn(), pollMs: 1, outDir: await tmp(), ...o });
+const go = async (o) => runLocal({ model: TL, vllmVersion: FAKE_VERSION, log: quiet, weights: W, spawnImpl: fakeSpawn(), pollMs: 1, retryMs: 1, outDir: await tmp(), ...o });
 const codeOf = (p) => p.then((r) => r.stopped ?? null, (e) => e.code);
 const chats = (sent) => sent.filter((x) => x.url.endsWith('/chat/completions'));
 
@@ -38,7 +38,7 @@ test('ровно 32 разрешённых рассказа, черновик и
   assert.ok(!/quantiz|kv-cache-dtype|enable-log-requests/.test(a));
   assert.equal(c.opts.stdio, 'ignore', 'журнал запросов vLLM с рассказами никуда не пишется');
   assert.ok(c.killed, 'сервер остановлен после прогона');
-  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1', '001.json'), 'utf8'));
   assert.equal(saved.model.revision, LOCAL_MODELS[TL].revision);
   assert.equal(saved.server.engineVersion, FAKE_VERSION);
   assert.equal(saved.command, ['vllm', ...VLLM_ARGS(TL)].join(' '));
@@ -104,7 +104,9 @@ async function hub(id, revs, { blob = 'b'.repeat(64), tok = 'c'.repeat(40), weig
   return root;
 }
 
-test('веса: только нужная ревизия в кэше; отпечатки весов, шаблона чата и generation_config; иначе отказ', async () => {
+test('веса: только нужная ревизия в кэше; отпечатки весов, шаблона чата и generation_config; иначе отказ', async (t) => {
+  // кэш HF — символические ссылки; где их создать нельзя (Windows без прав), тест пропускается, а не падает
+  try { const d = await tmp(); await fs.symlink('x', path.join(d, 'l')); } catch (e) { if (e.code === 'EPERM') return t.skip('символические ссылки недоступны'); throw e; }
   const rev = LOCAL_MODELS[TL].revision;
   assert.deepEqual(Object.keys(await weightsOf(TL, rev, await hub(TL, [rev], { extra: ['chat_template.jinja', 'generation_config.json', 'README.md'] }))),
     ['chat_template.jinja', 'generation_config.json', 'model-00001-of-00002.safetensors', 'tokenizer_config.json']);
@@ -144,7 +146,7 @@ test('прогноз не помещается — time_budget после пят
   const r = await go({ outDir: out, minutes: 20, now: () => clock.t, fetchImpl: timed(clock, { draftMs: 60_000, safetyMs: 5_000 }) });
   assert.equal(r.stopped, 'time_budget');
   assert.equal(r.drafts.length, 5);
-  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1', '001.json'), 'utf8'));
   assert.equal(saved.stopped, 'time_budget');
   assert.equal(saved.drafts.length, 5);
 });
@@ -180,7 +182,7 @@ test('упавший сервер — остановка server_down, а не «
   const rejecting = async (url, init) => (String(url).endsWith('/chat/completions') ? { ok: false, status: 400, json: async () => ({}) } : base2(url, init));
   const r2 = await go({ fetchImpl: rejecting });
   assert.equal(r2.stopped, 'request_rejected');
-  assert.equal(r2.drafts.length, 1);
+  assert.equal(r2.drafts.length, 0, 'отказ — остановка на первом же вызове');
 });
 
 test('сервер не поднялся или завершился — остановка без рассказов, процесс остановлен', async () => {
@@ -225,6 +227,121 @@ test('Ctrl-C: остановка interrupted после текущего выз�
   const r = await go({ outDir: out, interrupted: () => stop, fetchImpl: f });
   assert.equal(r.stopped, 'interrupted');
   assert.ok(r.drafts.length >= 3 && r.drafts.length <= 4, String(r.drafts.length));
-  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1', '001.json'), 'utf8'));
   assert.equal(saved.stopped, 'interrupted');
+});
+
+// ── QA c1969a1 (21.12): три блокера до аренды ──
+
+test('QA 1: повторная попытка не перезаписывает прежние; в сравнении — полные попытки, остановленные — отдельно', async () => {
+  const out = await tmp();
+  await go({ outDir: out, fetchImpl: fakeVllm() });
+  await go({ model: YA, outDir: out, fetchImpl: fakeVllm() });
+  await report({ outDir: out, log: quiet });
+  const f1 = path.join(out, 'runs', 't-tech__T-lite-it-2.1', '001.json');
+  const before = await fs.readFile(f1, 'utf8');
+  // повтор первой модели с занятым портом: своя попытка 002, 001 не тронут
+  assert.equal(await codeOf(go({ outDir: out, fetchImpl: fakeVllm({ busy: true }) })), 'port_busy');
+  assert.equal(await fs.readFile(f1, 'utf8'), before);
+  const f2 = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1', '002.json'), 'utf8'));
+  assert.equal(f2.attempt, 2);
+  assert.equal(f2.stopped, 'port_busy');
+  const { table, stopped } = await report({ outDir: out, log: quiet });
+  assert.deepEqual(table.map((t) => [t.model, t.attempt, t.json]), [[TL, 1, '32/32'], [YA, 1, '32/32']]);
+  assert.equal(stopped, 1);
+  const md = await fs.readFile(path.join(out, 'table.md'), 'utf8');
+  assert.ok(md.includes('Остановленные попытки') && md.includes('Попытка 2 t-tech/T-lite-it-2.1: port_busy'));
+});
+
+test('QA 1: полной попытки одной модели нет — сравнения нет, прежние таблица и слепая выдача уходят в prev', async () => {
+  const out = await tmp();
+  await go({ outDir: out, fetchImpl: fakeVllm() });
+  await go({ model: YA, outDir: out, fetchImpl: fakeVllm() });
+  await report({ outDir: out, log: quiet });
+  const oldBlind = await fs.readFile(path.join(out, 'blind.md'), 'utf8');
+  // другой набор историй в полной попытке — не сравнимо
+  const f = path.join(out, 'runs', 'yandex__YandexGPT-5-Lite-8B-instruct', '001.json');
+  const j = JSON.parse(await fs.readFile(f, 'utf8'));
+  await fs.writeFile(f, JSON.stringify({ ...j, casesSha: 'другой' }));
+  assert.equal(await report({ outDir: out, log: quiet }).then(() => null, (e) => e.code), 'too_few_models');
+  await assert.rejects(fs.access(path.join(out, 'blind.md')), 'слепая выдача прошлого отчёта не лежит как текущая');
+  const [prev] = await fs.readdir(path.join(out, 'prev'));
+  assert.equal(await fs.readFile(path.join(out, 'prev', prev, 'blind.md'), 'utf8'), oldBlind, 'не стёрта, а в архиве');
+  assert.ok((await fs.readFile(path.join(out, 'table.md'), 'utf8')).startsWith('Сравнения нет'));
+});
+
+const failing = (status, body, which = () => true) => {
+  const base = fakeVllm();
+  let calls = 0;
+  const f = async (url, init) => {
+    if (String(url).endsWith('/chat/completions') && which(JSON.parse(init.body))) { calls++; return { ok: false, status, json: async () => body }; }
+    return base(url, init);
+  };
+  return { f, calls: () => calls };
+};
+
+test('QA 2: нехватка видеопамяти — остановка oom на первом вызове; прочий 5xx — ограниченные повторы, затем server_error', async () => {
+  const oom = failing(500, { error: { message: 'CUDA out of memory. Tried to allocate 2.00 GiB' } });
+  const r = await go({ fetchImpl: oom.f });
+  assert.equal(r.stopped, 'oom');
+  assert.equal(oom.calls(), 1);
+  const e500 = failing(500, { error: { message: 'internal' } });
+  const r2 = await go({ fetchImpl: e500.f });
+  assert.equal(r2.stopped, 'server_error');
+  assert.equal(e500.calls(), 3, 'вызов и два повтора, не 64');
+});
+
+test('QA 2: отказ схемы только у проверки безопасности — прогон прерывается, частичный результат и причина сохранены', async () => {
+  const out = await tmp();
+  const rej = failing(400, { error: { message: 'bad schema' } }, (b) => b.max_tokens <= 2000);
+  const r = await go({ outDir: out, fetchImpl: rej.f });
+  assert.equal(r.stopped, 'request_rejected');
+  assert.equal(rej.calls(), 1);
+  assert.equal(r.drafts.length, 1);
+  assert.equal(r.safety.length, 0);
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1', '001.json'), 'utf8'));
+  assert.equal(saved.stopped, 'request_rejected');
+  assert.equal(saved.drafts.length, 1);
+});
+
+test('QA 3: повтор той же модели расходует её 90 минут; исчерпано — отказ без запуска сервера', async () => {
+  const out = await tmp();
+  const minutesOf = async () => JSON.parse(await fs.readFile(path.join(out, 'minutes.json'), 'utf8'));
+  // попытка 1: около 60 условных минут
+  const clock = { t: 0 };
+  const slow = (ms) => { const base = fakeVllm(); return async (u, i) => { if (String(u).endsWith('/chat/completions')) clock.t += ms; return base(u, i); }; };
+  // 64 вызова по 56 с ≈ 59,7 мин — вся попытка укладывается в 60
+  const r1 = await go({ outDir: out, minutes: 60, now: () => clock.t, fetchImpl: slow(56_000) });
+  assert.equal(r1.stopped, null);
+  assert.ok(r1.wallMin > 59 && r1.wallMin <= 60, String(r1.wallMin));
+  // попытка 2 той же модели с --minutes=60 урезается до остатка её 90 минут
+  const used1 = (await minutesOf()).byModel[TL];
+  const r2 = await go({ outDir: out, minutes: 60, now: () => clock.t, fetchImpl: slow(56_000) });
+  assert.ok(Math.abs(r2.minutes - (90 - used1)) < 0.11, `${r2.minutes} при израсходованных ${used1}`);
+  const m = await minutesOf();
+  assert.ok(m.byModel[TL] <= 90.1, `по модели ${m.byModel[TL]}`);
+  // предел модели исчерпан — отказ, процесс не запускается; другая модель — может
+  await fs.writeFile(path.join(out, 'minutes.json'), JSON.stringify({ used: 90, byModel: { [TL]: 90 } }));
+  const spawned = [];
+  assert.equal(await codeOf(go({ outDir: out, spawnImpl: fakeSpawn(spawned), fetchImpl: fakeVllm() })), 'model_budget');
+  assert.equal(spawned.length, 0);
+  assert.equal((await go({ model: YA, outDir: out, fetchImpl: fakeVllm() })).stopped, null);
+});
+
+test('QA 3: проверка порта заняла весь предел — сервер не запускается; ожидание готовности ограничено сроком', async () => {
+  const clock = { t: 0 };
+  const base = fakeVllm();
+  // проверка порта «длится» 65 с при пределе 1 минута
+  let first = true;
+  const slowProbe = async (u, i) => { if (first && String(u).endsWith('/models')) { first = false; clock.t += 65_000; } return base(u, i); };
+  const spawned = [];
+  const r = await go({ minutes: 1, now: () => clock.t, spawnImpl: fakeSpawn(spawned), fetchImpl: slowProbe });
+  assert.equal(r.stopped, 'server_not_ready');
+  assert.equal(spawned.length, 0, 'предел вышел до запуска — vLLM не запускается');
+  // служебные запросы ограничены по времени: зависший /models не держит прогон дольше предела
+  const hang = async (u, i) => new Promise((_, rej) => { const t = setTimeout(() => {}, 5000); i.signal.addEventListener('abort', () => { clearTimeout(t); rej(i.signal.reason); }); });
+  const t0 = Date.now();
+  const r2 = await go({ minutes: 100 / 60_000, fetchImpl: hang, pollMs: 5 });
+  assert.equal(r2.stopped, 'server_not_ready');
+  assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} мс`);
 });

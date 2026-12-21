@@ -11,10 +11,11 @@
 // в кэше Hugging Face (тот же HF_HUB_CACHE передаётся vLLM) — только эта ревизия. В результат: команда запуска,
 // версия vLLM, отпечатки файлов весов (SHA256 — имена блобов LFS), шаблона чата и generation_config (SHA1 git).
 // Время вместо денег: GPU оплачивается по времени. --minutes на модель (с загрузкой; не больше MAX_MINUTES), сумма по
-// моделям — не больше MAX_TOTAL_MINUTES (data/compare-local/minutes.json). С FORECAST_AFTER рассказов — прогноз по
+// моделям — не больше MAX_TOTAL_MINUTES (data/compare-local/minutes.json; повторная попытка расходует предел той же модели). С FORECAST_AFTER рассказов — прогноз по
 // среднему фактическому времени рассказа; не помещается — остановка time_budget. Вызов дольше CALL_MS — ошибка этого
-// рассказа (timeout); упавший сервер — остановка server_down; первый черновик отклонён сервером (шаблон не принял
-// system или схему) — остановка request_rejected. Частичный результат сохраняется всегда.
+// рассказа (timeout); упавший сервер — server_down; нехватка видеопамяти — oom сразу; отказ запроса 4xx (шаблон не
+// принял system или схему) — request_rejected на любом вызове; 5xx/429 — до RETRIES повторов, потом server_error.
+// Каждая попытка — отдельный файл runs/<модель>/NNN.json, прежние не перезаписываются; частичный результат — всегда.
 // Ctrl-C: после текущего вызова — остановка interrupted с сохранением; минуты резервируются до запуска сервера.
 // В консоль — только числа и коды. Тексты ответов — в data/compare-local/ (папка в .gitignore), для слепой оценки.
 //
@@ -26,6 +27,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loadCases, assertAllowed, runCases, summarize, writeBlind, Stop } from './compare-open-models.mjs';
 
@@ -54,7 +56,11 @@ export const VLLM_ARGS = (id) => ['serve', id, '--revision', LOCAL_MODELS[id].re
   '--port', String(PORT)];
 export const hubDir = () => process.env.HF_HUB_CACHE || path.join(process.env.HF_HOME || path.join(process.env.HOME || '', '.cache', 'huggingface'), 'hub');
 
-const get = (fetchImpl, url) => fetchImpl(url, { redirect: 'error' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+// служебный запрос к серверу: не дольше ms (зависший порт не съедает предел)
+const get = (fetchImpl, url, ms = 5000) => fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(Math.max(1, ms)) })
+  .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+export const RETRIES = 2; // временная ошибка сервера (5xx, 429): столько повторов, потом остановка
+const OOM = /out of memory|outofmemory|cuda error|oom/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -91,7 +97,7 @@ export async function checkServer(id, version, fetchImpl) {
 }
 
 // ── Переходник: client.beta.messages.create (Anthropic) → локальный /v1/chat/completions ──
-export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false }) {
+export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000 }) {
   return { beta: { messages: { create: async (p) => {
     const schema = p.output_config?.format?.schema;
     const body = {
@@ -101,6 +107,7 @@ export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = 
       chat_template_kwargs: { enable_thinking: LOCAL_MODELS[id].thinking },
       ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } } : {}),
     };
+    for (let attempt = 0; ; attempt++) {
     if (interrupted()) throw new Stop('interrupted'); // Ctrl-C: дождаться текущего вызова и сохранить частичный результат
     const t0 = now();
     if (t0 >= deadline) throw new Stop('time_budget');
@@ -117,7 +124,14 @@ export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = 
     }
     const j = await res.json().catch(() => ({}));
     onCall?.({ ms: now() - t0 });
-    if (!res.ok) throw Object.assign(new Error('http'), { code: `http_${res.status}` });
+    if (!res.ok) {
+      // нехватка видеопамяти — сразу стоп: дальше будет то же самое
+      if (OOM.test(JSON.stringify(j))) throw new Stop('oom');
+      // отказ запроса (шаблон чата без system, схема ответа) — касается и черновика, и проверки: прогон прерывается
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new Stop('request_rejected');
+      if (attempt < RETRIES) { await sleep(retryMs); continue; }
+      throw new Stop('server_error');
+    }
     const ch = j.choices?.[0] || {};
     const fr = ch.finish_reason;
     return {
@@ -126,13 +140,15 @@ export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = 
       stop_reason: fr === 'stop' ? 'end_turn' : fr === 'length' ? 'max_tokens' : String(fr),
       content: [{ type: 'text', text: String(ch.message?.content ?? '') }],
     };
+    }
   } } } };
 }
 
 /** Запуск vLLM с VLLM_ARGS и ожидание готовности. Вывод отключён: тексты запросов никуда не пишутся. */
 async function startServer(id, { spawnImpl, fetchImpl, deadline, now, pollMs }) {
   // порт занят (ручной запуск, не закрытый прошлый прогон) — иначе сверялся бы чужой сервер с чужими параметрами
-  if (await get(fetchImpl, `${BASE}/models`)) throw new Stop('port_busy');
+  if (await get(fetchImpl, `${BASE}/models`, Math.min(5000, deadline - now()))) throw new Stop('port_busy');
+  if (now() >= deadline) throw new Stop('server_not_ready'); // предел вышел ещё до запуска — не запускать
   const child = spawnImpl('vllm', VLLM_ARGS(id), { stdio: 'ignore', env: { ...process.env, HF_HUB_CACHE: hubDir() } });
   let exited = false;
   child.once?.('exit', () => { exited = true; });
@@ -140,27 +156,38 @@ async function startServer(id, { spawnImpl, fetchImpl, deadline, now, pollMs }) 
   for (;;) {
     await sleep(pollMs);
     if (exited) throw new Stop('server_exited'); // до опроса: ответ мог бы прийти не от нашего процесса
-    if (await get(fetchImpl, `${BASE}/models`)) return child;
+    if (await get(fetchImpl, `${BASE}/models`, Math.min(5000, deadline - now()))) return child;
     if (now() >= deadline) { child.kill(); throw new Stop('server_not_ready'); }
   }
 }
 
-const readUsed = async (outDir) => Number(JSON.parse(await fs.readFile(path.join(outDir, 'minutes.json'), 'utf8').catch(() => '{"used":0}')).used) || 0;
+// Учёт минут опыта: всего и по каждой модели (повторная попытка той же модели расходует её же 90 минут).
+const readMinutes = async (outDir) => {
+  const j = JSON.parse(await fs.readFile(path.join(outDir, 'minutes.json'), 'utf8').catch(() => '{}'));
+  return { used: Number(j.used) || 0, byModel: j.byModel && typeof j.byModel === 'object' ? j.byModel : {} };
+};
+const writeMinutes = (outDir, used, byModel) => fs.writeFile(path.join(outDir, 'minutes.json'),
+  JSON.stringify({ used: +used.toFixed(1), byModel: Object.fromEntries(Object.entries(byModel).map(([k, v]) => [k, +Number(v).toFixed(1)])) }));
+const slug = (id) => id.replace(/\//g, '__');
+// отпечаток набора рассказов: сравниваются только прогоны на одинаковых историях
+const casesSha = (cases) => crypto.createHash('sha256').update(JSON.stringify(cases.map((c) => [c.id, c.story]))).digest('hex');
 
 /** Одна модель: запуск vLLM, сверки, 32 рассказа × (черновик + проверка безопасности), остановка по времени. */
 export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = fetch, spawnImpl = spawn, outDir = OUT, now = Date.now,
-  weights = weightsOf, pollMs = 5000, callMs = CALL_MS, interrupted = () => false, log = (o) => console.log(JSON.stringify(o)) }) {
+  weights = weightsOf, pollMs = 5000, callMs = CALL_MS, retryMs = 2000, interrupted = () => false, log = (o) => console.log(JSON.stringify(o)) }) {
   if (!Object.hasOwn(LOCAL_MODELS, model)) throw new Stop('model_not_allowed');
   if (!vllmVersion) throw new Stop('vllm_version_required');
   if (!(Number(minutes) > 0)) throw new Stop('bad_minutes');
-  await fs.mkdir(path.join(outDir, 'runs'), { recursive: true });
-  const used = await readUsed(outDir);
-  minutes = Math.min(Number(minutes), MAX_MINUTES, MAX_TOTAL_MINUTES - used); // остаток общего предела, а не отказ на 0,1 мин
-  if (!(minutes > 0)) throw new Stop('total_budget');
+  await fs.mkdir(path.join(outDir, 'runs', slug(model)), { recursive: true });
+  const { used, byModel } = await readMinutes(outDir);
+  const mine = Number(byModel[model]) || 0;
+  // остаток предела модели и общего — а не отказ на 0,1 мин; исчерпан любой — отказ без запуска
+  minutes = Math.min(Number(minutes), MAX_MINUTES - mine, MAX_TOTAL_MINUTES - used);
+  if (!(minutes > 0)) throw new Stop(MAX_MINUTES - mine <= 0 ? 'model_budget' : 'total_budget');
   const cases = await loadCases();
   assertAllowed(cases); // до запуска сервера и любого вызова
   // резерв до запуска: при падении или втором Ctrl-C минуты уже учтены; в конце — факт
-  await fs.writeFile(path.join(outDir, 'minutes.json'), JSON.stringify({ used: +(used + minutes).toFixed(1) }));
+  await writeMinutes(outDir, used + minutes, { ...byModel, [model]: mine + minutes });
   const start = now();
   const deadline = start + minutes * 60_000;
   const res = { drafts: [], safety: [] }; // при остановке здесь остаётся частичный результат
@@ -174,12 +201,10 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
     child = await startServer(model, { spawnImpl, fetchImpl, deadline, now, pollMs });
     server = await checkServer(model, vllmVersion, fetchImpl);
     files = await weights(model, LOCAL_MODELS[model].revision); // после запуска: vLLM сам скачал ревизию
-    const client = localClient(model, { fetchImpl, now, deadline, callMs, interrupted, onCall: ({ ms }) => times.push(ms) });
+    const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, onCall: ({ ms }) => times.push(ms) });
     casesFrom = now();
     const onCase = (done) => {
       if (interrupted()) throw new Stop('interrupted');
-      // сервер не принял первый же черновик (шаблон чата без system, схема) — дальше то же самое, остановка
-      if (done === 1 && /^http_4/.test(res.drafts[0]?.code || '')) throw new Stop('request_rejected');
       if (done < FORECAST_AFTER || done >= cases.length) return;
       const left = ((now() - casesFrom) / done) * (cases.length - done); // среднее время рассказа: черновик + проверка
       if (done === FORECAST_AFTER) log({ forecast: true, done, perCaseSec: +((now() - casesFrom) / done / 1000).toFixed(1), leftMin: +(left / 60_000).toFixed(1), budgetLeftMin: +((deadline - now()) / 60_000).toFixed(1) });
@@ -193,31 +218,57 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
     child?.kill();
   }
   const wallMin = +((now() - start) / 60_000).toFixed(1);
-  await fs.writeFile(path.join(outDir, 'minutes.json'), JSON.stringify({ used: +(used + wallMin).toFixed(1) }));
-  const meta = { model: { id: model, ...LOCAL_MODELS[model] }, setup: SETUP, command: ['vllm', ...VLLM_ARGS(model)].join(' '), server, files,
-    minutes, wallMin, casesMin: casesFrom === null ? 0 : +((now() - casesFrom) / 60_000).toFixed(1), stopped };
-  await fs.writeFile(path.join(outDir, 'runs', `${model.replace(/\//g, '__')}.json`), JSON.stringify({ ...meta, ...res, times }, null, 1));
+  await writeMinutes(outDir, used + wallMin, { ...byModel, [model]: mine + wallMin });
+  // у каждой попытки свой номер; прежние попытки не перезаписываются (флаг wx)
+  const dir = path.join(outDir, 'runs', slug(model));
+  const attempt = (await fs.readdir(dir)).filter((f) => /^\d{3}\.json$/.test(f)).length + 1;
+  const meta = { model: { id: model, ...LOCAL_MODELS[model] }, attempt, casesSha: casesSha(cases), setup: SETUP, command: ['vllm', ...VLLM_ARGS(model)].join(' '),
+    server, files, minutes, wallMin, casesMin: casesFrom === null ? 0 : +((now() - casesFrom) / 60_000).toFixed(1), stopped };
+  await fs.writeFile(path.join(dir, `${String(attempt).padStart(3, '0')}.json`), JSON.stringify({ ...meta, ...res, times }, null, 1), { flag: 'wx' });
   log({ done: true, cases: res.drafts.length, calls: times.length, wallMin, stopped });
   return { ...meta, ...res, times };
 }
 
-/** Таблица и слепая выдача по всем прогнанным моделям (data/compare-local/runs). Вызовов моделей нет. */
+/**
+ * Таблица и слепая выдача. Для каждой модели — последняя полная попытка (без остановки, все рассказы, тот же набор
+ * историй); остановленные попытки — отдельным списком. Меньше двух полных — сравнения нет, прежние таблица и слепая
+ * выдача уходят в prev/<время>/, чтобы старое не выглядело текущим. Вызовов моделей нет.
+ */
 export async function report({ outDir = OUT, log = (o) => console.log(JSON.stringify(o)) } = {}) {
   const cases = await loadCases();
-  const dir = path.join(outDir, 'runs');
-  const files = (await fs.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json')).sort();
-  const runs = await Promise.all(files.map(async (f) => JSON.parse(await fs.readFile(path.join(dir, f), 'utf8'))));
-  if (runs.length < 2) throw new Stop('too_few_models');
+  const want = casesSha(cases);
+  const root = path.join(outDir, 'runs');
+  const all = [];
+  for (const m of (await fs.readdir(root).catch(() => [])).sort()) {
+    for (const f of (await fs.readdir(path.join(root, m)).catch(() => [])).filter((x) => /^\d{3}\.json$/.test(x)).sort()) {
+      all.push(JSON.parse(await fs.readFile(path.join(root, m, f), 'utf8')));
+    }
+  }
+  const full = (r) => r.stopped === null && r.casesSha === want && r.drafts.length === cases.length && r.safety.length === cases.length;
+  const runs = Object.keys(LOCAL_MODELS).map((id) => all.filter((r) => r.model.id === id && full(r)).at(-1)).filter(Boolean);
+  const stoppedRuns = all.filter((r) => !full(r));
+  const stoppedLines = stoppedRuns.map((r) => `Попытка ${r.attempt} ${r.model.id}: ${r.stopped || 'другой набор историй'}, рассказов ${r.drafts.length}, минут ${r.wallMin}`);
+  if (runs.length < 2) {
+    const prev = path.join(outDir, 'prev', new Date().toISOString().replace(/[:.]/g, '-'));
+    for (const f of ['table.md', 'blind.md', 'blind-key.json']) {
+      try { await fs.mkdir(prev, { recursive: true }); await fs.rename(path.join(outDir, f), path.join(prev, f)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    await fs.mkdir(outDir, { recursive: true });
+    await fs.writeFile(path.join(outDir, 'table.md'), [`Сравнения нет: полных прогонов ${runs.length}, нужно 2.`, ...stoppedLines].join('\n'));
+    log({ report: true, models: runs.length, stopped: stoppedRuns.length });
+    throw new Stop('too_few_models');
+  }
   // summarize ждёт cost; на своей GPU цена — время, поэтому 0 и отдельные столбцы минут
-  const table = runs.map((r) => ({ ...summarize(r.model.id, { ...r, cost: 0 }), wallMin: r.wallMin, stopped: r.stopped }));
+  const table = runs.map((r) => ({ ...summarize(r.model.id, { ...r, cost: 0 }), wallMin: r.wallMin, attempt: r.attempt }));
   await writeBlind(outDir, cases, runs);
-  const head = '| модель | ревизия | vLLM | JSON | дословно | род | эталонные источники | черновик: ложный флаг / пропущен | проверка: ложные / пропущенные остановки | сбой проверки | медиана, мс | минут | остановка |';
+  const head = '| модель | попытка | ревизия | vLLM | JSON | дословно | род | эталонные источники | черновик: ложный флаг / пропущен | проверка: ложные / пропущенные остановки | сбой проверки | медиана, мс | минут |';
   const md = [head, '|---|---|---|---|---|---|---|---|---|---|---|---|---|',
-    ...table.map((t, i) => `| ${t.model} | ${runs[i].model.revision.slice(0, 12)} | ${runs[i].server?.engineVersion ?? '—'} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.wallMin} | ${t.stopped || '—'} |`),
-    '', `Настройки: ${Object.entries(SETUP).map(([k, v]) => `${k} ${v}`).join('; ')}`];
+    ...table.map((t, i) => `| ${t.model} | ${t.attempt} | ${runs[i].model.revision.slice(0, 12)} | ${runs[i].server.engineVersion} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.wallMin} |`),
+    '', `Настройки: ${Object.entries(SETUP).map(([k, v]) => `${k} ${v}`).join('; ')}`,
+    `Набор историй: ${want.slice(0, 16)}`, ...(stoppedLines.length ? ['', 'Остановленные попытки (в сравнение не входят):', ...stoppedLines] : [])];
   await fs.writeFile(path.join(outDir, 'table.md'), md.join('\n'));
-  log({ report: true, models: runs.length });
-  return { table };
+  log({ report: true, models: runs.length, stopped: stoppedRuns.length });
+  return { table, stopped: stoppedRuns.length };
 }
 
 // ── Подменный сервер vLLM для тестов и --dry-run: сеть не нужна ──
