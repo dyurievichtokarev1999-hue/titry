@@ -1,82 +1,103 @@
-// Б1, шаг 2: локальный режим сравнения (своя GPU, vLLM). Только автономные проверки: подменный сервер и подменный кэш весов.
+// Б1, шаг 2: локальный режим сравнения (своя GPU, vLLM). Только автономные проверки: подменные vLLM, процесс и кэш весов.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { runLocal, report, fakeVllm, weightsOf, localUrl, LOCAL_MODELS, MAX_MINUTES } from '../scripts/compare-local.mjs';
-import { loadCases } from '../scripts/compare-open-models.mjs';
+import { runLocal, report, fakeVllm, fakeSpawn, weightsOf, VLLM_ARGS, LOCAL_MODELS, MAX_MINUTES, MAX_TOTAL_MINUTES, FAKE_VERSION } from '../scripts/compare-local.mjs';
+import { loadCases, Stop } from '../scripts/compare-open-models.mjs';
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'cmpl-'));
 const quiet = () => {};
 const TL = 't-tech/T-lite-it-2.1';
 const YA = 'yandex/YandexGPT-5-Lite-8B-instruct';
 const W = async () => ({ 'model.safetensors': 'a'.repeat(64) });
-const go = (o) => runLocal({ model: TL, log: quiet, weights: W, ...o });
-const fail = (o) => go(o).then(() => null, (e) => e.code);
+const go = async (o) => runLocal({ model: TL, vllmVersion: FAKE_VERSION, log: quiet, weights: W, spawnImpl: fakeSpawn(), pollMs: 1, outDir: await tmp(), ...o });
+const codeOf = (p) => p.then((r) => r.stopped ?? null, (e) => e.code);
+const chats = (sent) => sent.filter((x) => x.url.endsWith('/chat/completions'));
 
-test('локально: ровно 32 разрешённых рассказа, черновик и проверка на каждый, только на сервер этой машины', async () => {
+test('ровно 32 разрешённых рассказа, черновик и проверка на каждый; только 127.0.0.1, без перенаправлений', async () => {
   const sent = [];
   const out = await tmp();
-  const r = await go({ outDir: out, fetchImpl: fakeVllm({ onRequest: (x) => sent.push(x) }) });
+  const spawned = [];
+  const r = await go({ outDir: out, spawnImpl: fakeSpawn(spawned), fetchImpl: fakeVllm({ onRequest: (x) => sent.push(x) }) });
   const cases = await loadCases();
   assert.equal(r.stopped, null);
-  assert.equal(sent.filter((x) => !x.safety).length, 32);
-  assert.equal(sent.filter((x) => x.safety).length, 32);
+  assert.equal(chats(sent).filter((x) => !x.safety).length, 32);
+  assert.equal(chats(sent).filter((x) => x.safety).length, 32);
   assert.deepEqual(new Set(sent.map((x) => x.story)), new Set(cases.map((c) => c.story)));
-  assert.ok(sent.every((x) => x.url === 'http://127.0.0.1:8000/v1/chat/completions'));
+  assert.ok(sent.every((x) => x.url === 'http://127.0.0.1:8000/v1/chat/completions' && x.init.redirect === 'error'));
   assert.ok(sent.every((x) => x.model === TL && x.body.chat_template_kwargs.enable_thinking === false), 'T-lite — только non-thinking');
   assert.ok(sent.every((x) => x.body.response_format?.type === 'json_schema'), 'ответ — по схеме бота');
+  // vLLM запущен скриптом: ревизия, bfloat16, контекст, один запрос, только 127.0.0.1, вывод отключён, без квантования
+  const [c] = spawned;
+  assert.equal(c.cmd, 'vllm');
+  assert.deepEqual(c.args, VLLM_ARGS(TL));
+  const a = c.args.join(' ');
+  for (const x of [`--revision ${LOCAL_MODELS[TL].revision}`, '--dtype bfloat16', '--max-model-len 32768', '--max-num-seqs 1', '--host 127.0.0.1']) assert.ok(a.includes(x), x);
+  assert.ok(!/quantiz|kv-cache-dtype|enable-log-requests/.test(a));
+  assert.equal(c.opts.stdio, 'ignore', 'журнал запросов vLLM с рассказами никуда не пишется');
+  assert.ok(c.killed, 'сервер остановлен после прогона');
   const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
   assert.equal(saved.model.revision, LOCAL_MODELS[TL].revision);
-  assert.equal(saved.server.engineVersion, '0.0.0-fake');
+  assert.equal(saved.server.engineVersion, FAKE_VERSION);
+  assert.equal(saved.command, ['vllm', ...VLLM_ARGS(TL)].join(' '));
   assert.deepEqual(saved.files, { 'model.safetensors': 'a'.repeat(64) });
 });
 
-test('чужой адрес, https и мусор — отказ до первого вызова', async () => {
-  for (const url of ['http://example.com/v1', 'https://127.0.0.1:8000/v1', 'http://10.0.0.5:8000/v1', 'http://127.0.0.1.example.com/v1', 'не адрес']) {
-    let n = 0;
-    assert.ok(['not_local', 'bad_url'].includes(await fail({ url, outDir: await tmp(), fetchImpl: async () => { n++; } })), url);
-    assert.equal(n, 0, url);
-  }
-  assert.equal(localUrl('http://localhost:8000/v1/'), 'http://localhost:8000/v1');
-});
-
-test('модель без допуска, не та модель на сервере, другой контекст, неизвестная версия vLLM — ни одного рассказа', async () => {
+test('сверки до первого рассказа: допуск модели, версия vLLM, id и root, контекст, веса — иначе ни одного рассказа', async () => {
+  const failW = async () => { throw new Stop('weights_not_found'); };
   const cases = [
     [{ model: 'qwen/qwen3-8b' }, 'model_not_allowed'],
     [{ model: 't-tech/T-pro-it-2.0' }, 'model_not_allowed'],
-    [{ fetchImpl: fakeVllm({ models: [YA] }) }, 'model_not_served'],
-    [{ fetchImpl: fakeVllm({ maxModelLen: 8192 }) }, 'context_mismatch'],
-    [{ fetchImpl: fakeVllm({ version: '' }) }, 'engine_version_unknown'],
-    [{ weights: async () => { throw Object.assign(new Error(), { code: 'weights_not_found' }); } }, null],
+    [{ vllmVersion: '' }, 'vllm_version_required'],
+    [{ vllmVersion: '9.9.9' }, 'engine_version_mismatch'],
+    [{ fetch: { models: [YA] } }, 'model_not_served'],
+    [{ fetch: { root: '/any/other/weights' } }, 'model_root_mismatch'],
+    [{ fetch: { maxModelLen: 8192 } }, 'context_mismatch'],
+    [{ weights: failW }, 'weights_not_found'],
   ];
   for (const [o, code] of cases) {
     const sent = [];
-    const got = await fail({ outDir: await tmp(), fetchImpl: fakeVllm({ onRequest: (x) => sent.push(x) }), ...o });
-    if (code) assert.equal(got, code);
-    else assert.ok(got, 'ошибка проверки весов останавливает');
-    assert.equal(sent.length, 0, JSON.stringify(o.model || code));
+    const spawned = [];
+    const { fetch: f, ...rest } = o;
+    assert.equal(await codeOf(go({ spawnImpl: fakeSpawn(spawned), fetchImpl: fakeVllm({ ...f, onRequest: (x) => sent.push(x) }), ...rest })), code);
+    assert.equal(chats(sent).length, 0, code);
+    assert.ok(spawned.every((c) => c.killed), `${code}: сервер остановлен`);
   }
-  assert.ok(Number(MAX_MINUTES) <= 120);
 });
 
-async function hub(id, revs, { blob = 'b'.repeat(64), tok = 'c'.repeat(40), weightsFile = true } = {}) {
+test('предел минут: на модель не больше MAX_MINUTES, сумма по моделям не больше MAX_TOTAL_MINUTES', async () => {
+  assert.ok(MAX_MINUTES <= 90 && MAX_TOTAL_MINUTES <= 180);
+  const out = await tmp();
+  await fs.mkdir(path.join(out, 'runs'), { recursive: true });
+  await fs.writeFile(path.join(out, 'minutes.json'), JSON.stringify({ used: 100 }));
+  const sent = [];
+  assert.equal(await codeOf(go({ outDir: out, minutes: 90, fetchImpl: fakeVllm({ onRequest: (x) => sent.push(x) }) })), 'total_budget');
+  assert.equal(sent.length, 0);
+  // 100 + 80 = 180 — можно; учёт растёт на фактическое время
+  const clock = { t: 0 };
+  await go({ outDir: out, minutes: 80, now: () => clock.t, fetchImpl: fakeVllm({ ms: 1000, now: clock }) });
+  const used = JSON.parse(await fs.readFile(path.join(out, 'minutes.json'), 'utf8')).used;
+  assert.ok(used > 100 && used <= 102, String(used));
+});
+
+async function hub(id, revs, { blob = 'b'.repeat(64), tok = 'c'.repeat(40), weightsFile = true, extra = [] } = {}) {
   const root = await tmp();
   const repo = path.join(root, `models--${id.replace('/', '--')}`);
-  await fs.mkdir(path.join(repo, 'blobs'), { recursive: true });
   for (const rev of revs) {
     const d = path.join(repo, 'snapshots', rev);
     await fs.mkdir(d, { recursive: true });
     if (weightsFile) await fs.symlink(`../../blobs/${blob}`, path.join(d, 'model-00001-of-00002.safetensors'));
-    await fs.symlink(`../../blobs/${tok}`, path.join(d, 'tokenizer_config.json'));
+    for (const f of ['tokenizer_config.json', ...extra]) await fs.symlink(`../../blobs/${tok}`, path.join(d, f));
   }
   return root;
 }
 
-test('веса: только нужная ревизия в кэше, SHA256 — из имён блобов; иначе отказ', async () => {
+test('веса: только нужная ревизия в кэше; отпечатки весов, шаблона чата и generation_config; иначе отказ', async () => {
   const rev = LOCAL_MODELS[TL].revision;
-  assert.deepEqual(await weightsOf(TL, rev, await hub(TL, [rev])), { 'model-00001-of-00002.safetensors': 'b'.repeat(64), 'tokenizer_config.json': 'c'.repeat(40) });
+  assert.deepEqual(Object.keys(await weightsOf(TL, rev, await hub(TL, [rev], { extra: ['chat_template.jinja', 'generation_config.json', 'README.md'] }))),
+    ['chat_template.jinja', 'generation_config.json', 'model-00001-of-00002.safetensors', 'tokenizer_config.json']);
   const code = (p) => p.then(() => null, (e) => e.code);
   assert.equal(await code(weightsOf(TL, rev, await hub(TL, ['0'.repeat(40)]))), 'weights_not_found');
   assert.equal(await code(weightsOf(TL, rev, await tmp())), 'weights_not_found');
@@ -85,28 +106,81 @@ test('веса: только нужная ревизия в кэше, SHA256 —
   assert.equal(await code(weightsOf(TL, rev, await hub(TL, [rev], { weightsFile: false }))), 'weights_incomplete');
 });
 
-test('время: прогноз не помещается в предел — остановка time_budget, частичный результат сохранён', async () => {
+// подменные часы: черновик — draftMs, проверка — safetyMs
+function timed(clock, { draftMs, safetyMs } = {}) {
+  const base = fakeVllm();
+  return async (url, init) => {
+    if (init?.body) clock.t += JSON.parse(init.body).max_tokens <= 2000 ? safetyMs : draftMs;
+    return base(url, init);
+  };
+}
+
+test('прогноз: по среднему времени рассказа и не раньше пятого; черновик 60 с + проверка 5 с в 60 минут помещаются', async () => {
   const clock = { t: 0 };
-  const now = () => clock.t;
   const logs = [];
-  const out = await tmp();
-  // вызов — 20 с; предел 10 минут: после первого рассказа прогноз 31×2×20 с ≈ 20,7 мин — не помещается
-  const r = await go({ outDir: out, minutes: 10, now, log: (o) => logs.push(o), fetchImpl: fakeVllm({ ms: 20_000, now: clock }) });
-  assert.equal(r.stopped, 'time_budget');
-  assert.equal(r.drafts.length, 1);
-  assert.equal(r.safety.length, 1);
-  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
-  assert.equal(saved.stopped, 'time_budget');
-  assert.equal(saved.drafts.length, 1);
-  // с запасом по времени — весь набор и прогноз после пятого рассказа
-  const clock2 = { t: 0 };
-  const r2 = await go({ outDir: await tmp(), minutes: 60, now: () => clock2.t, log: (o) => logs.push(o), fetchImpl: fakeVllm({ ms: 20_000, now: clock2 }) });
-  assert.equal(r2.stopped, null);
-  assert.equal(r2.drafts.length, 32);
+  const r = await go({ minutes: 60, now: () => clock.t, log: (o) => logs.push(o), fetchImpl: timed(clock, { draftMs: 60_000, safetyMs: 5_000 }) });
+  assert.equal(r.stopped, null, '32 × 65 с ≈ 35 мин — без ложной остановки');
+  assert.equal(r.drafts.length, 32);
   const f = logs.find((o) => o.forecast);
   assert.equal(f.done, 5);
-  assert.equal(f.medianMs, 20_000);
+  assert.equal(f.perCaseSec, 65);
   assert.ok(!JSON.stringify(logs).match(/[а-яё]{4,}/i), 'в консоль — только числа и коды');
+});
+
+test('прогноз не помещается — time_budget после пятого рассказа, частичный результат сохранён', async () => {
+  const clock = { t: 0 };
+  const out = await tmp();
+  // 32 × 65 с ≈ 35 мин в предел 20 мин не помещаются
+  const r = await go({ outDir: out, minutes: 20, now: () => clock.t, fetchImpl: timed(clock, { draftMs: 60_000, safetyMs: 5_000 }) });
+  assert.equal(r.stopped, 'time_budget');
+  assert.equal(r.drafts.length, 5);
+  const saved = JSON.parse(await fs.readFile(path.join(out, 'runs', 't-tech__T-lite-it-2.1.json'), 'utf8'));
+  assert.equal(saved.stopped, 'time_budget');
+  assert.equal(saved.drafts.length, 5);
+});
+
+const hanging = (base, which) => async (url, init) => {
+  if (!String(url).endsWith('/chat/completions') || !which(JSON.parse(init.body))) return base(url, init);
+  const alive = setTimeout(() => {}, 5000); // таймер AbortSignal.timeout не держит процесс: держит «сеть», как настоящий fetch
+  return new Promise((_, rej) => init.signal.addEventListener('abort', () => { clearTimeout(alive); rej(init.signal.reason); }));
+};
+
+test('зависший вызов: дольше CALL_MS — ошибка рассказа и дальше; упирается в общий предел — time_budget', async () => {
+  let first = true;
+  const r = await go({ callMs: 30, fetchImpl: hanging(fakeVllm(), (b) => b.max_tokens > 2000 && first && !(first = false)) });
+  assert.equal(r.stopped, null);
+  assert.equal(r.drafts.length, 32);
+  assert.equal(r.drafts[0].code, 'timeout');
+  // общий предел: 50 мс реального времени
+  const clock = { t: 0 };
+  const r2 = await go({ minutes: 50 / 60_000, now: () => clock.t, fetchImpl: hanging(fakeVllm(), () => true) });
+  assert.equal(r2.stopped, 'time_budget');
+  assert.equal(r2.drafts.length, 0, 'оборванный рассказ не засчитан');
+});
+
+test('упавший сервер — остановка server_down, а не «плохая модель»; первый черновик отклонён — request_rejected', async () => {
+  let n = 0;
+  const base = fakeVllm();
+  const down = async (url, init) => { if (String(url).endsWith('/chat/completions') && ++n > 20) throw new TypeError('fetch failed'); return base(url, init); };
+  const r = await go({ fetchImpl: down });
+  assert.equal(r.stopped, 'server_down');
+  assert.equal(r.drafts.length, 10);
+  assert.ok(r.drafts.every((d) => d.json), 'в результате только настоящие ответы');
+  const rejecting = async (url, init) => (String(url).endsWith('/chat/completions') ? { ok: false, status: 400, json: async () => ({}) } : base(url, init));
+  const r2 = await go({ fetchImpl: rejecting });
+  assert.equal(r2.stopped, 'request_rejected');
+  assert.equal(r2.drafts.length, 1);
+});
+
+test('сервер не поднялся или завершился — остановка без рассказов, процесс остановлен', async () => {
+  const spawned = [];
+  const never = async () => ({ ok: false, json: async () => ({}) });
+  const clock = { t: 0 };
+  const r = await go({ minutes: 1, now: () => (clock.t += 10_000), spawnImpl: fakeSpawn(spawned), fetchImpl: never });
+  assert.equal(r.stopped, 'server_not_ready');
+  assert.ok(spawned[0].killed);
+  const exiting = () => ({ kill() {}, once(ev, fn) { if (ev === 'exit') setImmediate(fn); } });
+  assert.equal((await go({ spawnImpl: exiting, fetchImpl: never, pollMs: 5 })).stopped, 'server_exited');
 });
 
 test('отчёт: меньше двух моделей — нет сравнения; две — таблица и слепая выдача с обеими', async () => {
@@ -120,22 +194,4 @@ test('отчёт: меньше двух моделей — нет сравнен
   assert.deepEqual(Object.values(key).sort(), [TL, YA].sort());
   const md = await fs.readFile(path.join(out, 'table.md'), 'utf8');
   assert.ok(md.includes(LOCAL_MODELS[YA].revision.slice(0, 12)));
-});
-
-test('зависший вызов обрывается по оставшемуся времени — time_budget, а не ошибка рассказа', async () => {
-  const clock = { t: 0 };
-  const out = await tmp();
-  const base = fakeVllm();
-  let calls = 0;
-  // первый вызов черновика «висит», пока не придёт обрыв; предел — 50 мс реального времени через подменные часы
-  const hang = async (url, init) => {
-    if (!String(url).endsWith('/chat/completions')) return base(url, init);
-    calls++;
-    const alive = setTimeout(() => {}, 5000); // таймер AbortSignal.timeout не держит процесс: держит «сеть», как настоящий fetch
-    return new Promise((_, rej) => init.signal.addEventListener('abort', () => { clearTimeout(alive); rej(init.signal.reason); }));
-  };
-  const r = await go({ outDir: out, minutes: 50 / 60_000, now: () => clock.t, fetchImpl: hang });
-  assert.equal(r.stopped, 'time_budget');
-  assert.equal(calls, 1);
-  assert.equal(r.drafts.length, 0, 'оборванный рассказ не засчитан');
 });
