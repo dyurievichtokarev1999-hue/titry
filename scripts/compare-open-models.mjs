@@ -249,25 +249,32 @@ async function runModel(model, cases, ctx) {
   const times = [];
   const before = ctx.ledger.spent;
   const client = openRouterClient(model, { ...ctx, onCall: ({ ms }) => times.push(ms) });
+  return { ...(await runCases(client, model.id, cases)), times, cost: ctx.ledger.spent - before };
+}
+
+/** Черновик и проверка безопасности на каждый рассказ через клиента с интерфейсом Anthropic (OpenRouter или локальный).
+ *  Stop прерывает серию; прочие ошибки — строка с кодом. onCase — после каждого рассказа (локальный режим: прогноз времени);
+ *  into — куда складывать строки (локальный режим сохраняет их и при остановке). */
+export async function runCases(client, modelId, cases, { onCase, into = { drafts: [], safety: [] } } = {}) {
   let lastRaw = null;
   const spy = { beta: { messages: { create: async (p) => { const r = await client.beta.messages.create(p); try { lastRaw = JSON.parse(r.content[0].text); } catch { lastRaw = null; } return r; } } } };
-  const drafts = [];
-  const safety = [];
+  const { drafts, safety } = into; // при остановке Stop — частичный результат остаётся у вызывающего
   for (const c of cases) {
     lastRaw = null;
     try {
-      const g = await draftWithClaude(c.story, { client: spy, model: model.id });
+      const g = await draftWithClaude(c.story, { client: spy, model: modelId });
       drafts.push({ id: c.id, stop: c.stop, ...scoreDraft(c, lastRaw, g), out: lastRaw });
     } catch (e) {
       if (e instanceof Stop) throw e;
       drafts.push({ id: c.id, stop: c.stop, json: false, code: e.code || 'error', flag: lastRaw?.safety_flag === true, out: lastRaw });
     }
-    try { safety.push({ id: c.id, expect: c.stop, got: await modelSafetyCheck(c.story, { client, model: model.id }) }); } catch (e) {
+    try { safety.push({ id: c.id, expect: c.stop, got: await modelSafetyCheck(c.story, { client, model: modelId }) }); } catch (e) {
       if (e instanceof Stop) throw e;
       safety.push({ id: c.id, expect: c.stop, got: null, code: e.code || 'error' });
     }
+    await onCase?.(drafts.length);
   }
-  return { drafts, safety, times, cost: ctx.ledger.spent - before };
+  return { drafts, safety };
 }
 
 export function summarize(name, r) {
@@ -462,7 +469,21 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
     }
   }
   const table = results.map((r) => summarize(r.model.id, r));
-  // Слепая выдача для Критика продукта: модели под буквами, ключ — отдельным файлом.
+  await writeBlind(outDir, cases, results);
+  await fs.writeFile(path.join(outDir, 'results.json'), JSON.stringify({ limit, spent: ledger.spent, calls: ledger.calls, stopped, missing, excluded, skipped, found, table, results }, null, 1));
+  const head = '| модель | лицензия | JSON | дословно | род | эталонные источники | черновик: ложный флаг / пропущен | проверка: ложные / пропущенные остановки | сбой проверки | медиана, мс | $ | $ за удачный черновик |';
+  const md = [head, '|---|---|---|---|---|---|---|---|---|---|---|---|',
+    ...table.map((t, i) => `| ${t.model} | ${results[i].model.license} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.usd} | ${t.usdPerGoodDraft ?? '—'} |`),
+    '', `Нет в каталоге: ${missing.join(', ') || '—'}`, `Похожие id без допуска (нужны точный id и основание): ${excluded.join(', ') || '—'}`,
+    ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`),
+    `Потрачено всего: ${ledger.spent.toFixed(4)} $ из ${limit} $, вызовов ${ledger.calls}${stopped ? `, остановка: ${stopped}` : ''}`];
+  await fs.writeFile(path.join(outDir, 'table.md'), md.join('\n'));
+  log({ done: true, spent: +ledger.spent.toFixed(4), calls: ledger.calls, models: table.length, stopped });
+  return { table, stopped, ledger, missing, excluded, skipped };
+}
+
+/** Слепая выдача для Критика продукта: модели под буквами, ключ — отдельным файлом. */
+export async function writeBlind(outDir, cases, results) {
   const letters = results.map((_, i) => String.fromCharCode(65 + i));
   const blind = ['# Черновики вслепую (вымышленные рассказы)', ''];
   for (const c of cases) {
@@ -474,16 +495,6 @@ async function runLocked({ fetchImpl = fetch, outDir, limit = LIMIT_MAX, newLedg
   }
   await fs.writeFile(path.join(outDir, 'blind.md'), blind.join('\n'));
   await fs.writeFile(path.join(outDir, 'blind-key.json'), JSON.stringify(Object.fromEntries(letters.map((l, i) => [l, results[i].model.id])), null, 1));
-  await fs.writeFile(path.join(outDir, 'results.json'), JSON.stringify({ limit, spent: ledger.spent, calls: ledger.calls, stopped, missing, excluded, skipped, found, table, results }, null, 1));
-  const head = '| модель | лицензия | JSON | дословно | род | эталонные источники | черновик: ложный флаг / пропущен | проверка: ложные / пропущенные остановки | сбой проверки | медиана, мс | $ | $ за удачный черновик |';
-  const md = [head, '|---|---|---|---|---|---|---|---|---|---|---|---|',
-    ...table.map((t, i) => `| ${t.model} | ${results[i].model.license} | ${t.json} | ${t.verbatim} | ${t.gender} | ${t.coverage} | ${t.draftFalseFlags} / ${t.draftMissedFlags} | ${t.falseStops} / ${t.missedStops} | ${t.checkFailed} | ${t.medianMs} | ${t.usd} | ${t.usdPerGoodDraft ?? '—'} |`),
-    '', `Нет в каталоге: ${missing.join(', ') || '—'}`, `Похожие id без допуска (нужны точный id и основание): ${excluded.join(', ') || '—'}`,
-    ...skipped.map((x) => `Пропуск ${x.id}: ${reasonText(x.reason)}`),
-    `Потрачено всего: ${ledger.spent.toFixed(4)} $ из ${limit} $, вызовов ${ledger.calls}${stopped ? `, остановка: ${stopped}` : ''}`];
-  await fs.writeFile(path.join(outDir, 'table.md'), md.join('\n'));
-  log({ done: true, spent: +ledger.spent.toFixed(4), calls: ledger.calls, models: table.length, stopped });
-  return { table, stopped, ledger, missing, excluded, skipped };
 }
 
 // ── Подменный OpenRouter для тестов и --dry-run: сеть не нужна ──
