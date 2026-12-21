@@ -8,7 +8,7 @@ import { makeDraft } from '../server/draft.js';
 import { makeAdmission } from '../server/admission.js';
 import { TEXT, makeMetrics, createBot as realCreateBot, continuationLevel } from '../server/bot.js';
 import fs from 'node:fs/promises';
-import { assessRisk } from '../server/safety.js';
+import { assessRisk, helpMessage } from '../server/safety.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fakeModelClient } from './helpers/fake-model.js';
@@ -719,3 +719,139 @@ test('повторные сбои на тревожных продолжения
   await b.say('и таблетками');
   assert.equal(b.s().verdict, 'blocked', 'срочное продолжение по хвосту по-прежнему останавливает');
 });
+
+const too429 = () => Object.assign(new Error('Telegram sendMessage: Too Many Requests'), { status: 429 });
+// fails — сколько отправок подряд (среди «Монтирую…» и сообщений с контактами) получают 429; по умолчанию две
+function bot429(fail = ((n) => (t) => (n > 0 && (t === TEXT.working || HELP.test(String(t))) ? (n--, true) : false))(2)) {
+  const sent = [];
+  const bot = createBot({
+    tg: {
+      send: async (c, t) => {
+        if (fail(t)) throw too429();
+        sent.push(String(t));
+      },
+      action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+    },
+    admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+    metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+    draft: (story, o) => makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }),
+  });
+  return { bot, sent, say: (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {}) };
+}
+const HEAVY429 = 'Утром я пила чай. Без кофе мне не жить. И без тебя тоже.';
+
+test('429: тот же тяжёлый рассказ ещё раз — блок помощи ровно один, не два', async () => {
+  const b = bot429();
+  await b.say(HEAVY429);
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, true);
+  await b.say(HEAVY429);
+  const lead = helpMessage('concern').split('\n')[0];
+  assert.equal(b.sent.filter((t) => t.includes(lead)).length, 1, 'блок помощи (сам или внутри ответа) — один раз');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
+});
+
+test('429: срочное следующее сообщение или продолжение — первым экран остановки, мягкого блока нет', async () => {
+  for (const next of ['Сегодня я хочу умереть.', 'и таблетками']) {
+    const b = bot429();
+    await b.say('Без кофе мне не жить. И без тебя тоже. Утром я пила чай. Отравлюсь шавермой.');
+    assert.equal(b.bot.sessions.get(chat.id).helpPending, true);
+    await b.say(next);
+    assert.equal(b.sent[0], helpMessage('urgent'), `первым — экран остановки: ${next}`);
+    assert.ok(!b.sent.includes(helpMessage('concern')), next);
+  }
+});
+
+test('429: после тишины /start — не дошедшая помощь до экранов согласия', async () => {
+  const b = bot429();
+  await b.say(HEAVY429);
+  await b.say('/start');
+  assert.equal(b.sent[0], helpMessage('concern'));
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
+});
+
+test('429 на «Монтирую…» и на помощи (тяжёлый рассказ): контакты помощи первыми в ответ на следующее сообщение, один раз', async () => {
+  const b = bot429();
+  await b.say(HEAVY429);
+  assert.deepEqual(b.sent, [], 'при 429 ничего не дошло');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, true);
+  await b.say('Вечером я переставила лампу. Потом я читала книгу.');
+  assert.ok(HELP.test(b.sent[0]), 'первым — блок помощи');
+  assert.equal(b.sent.filter((x) => HELP.test(x)).length, 1, 'ровно один раз');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
+});
+
+test('429 и на экране остановки: флаг остаётся — контакты придут со следующим сообщением', async () => {
+  const b = bot429(((n) => (x) => (n > 0 && (x === TEXT.working || HELP.test(String(x))) ? (n--, true) : false))(3));
+  await b.say(HEAVY429);
+  await b.say('Сегодня я хочу умереть.');
+  assert.deepEqual(b.sent, [], 'ничего не дошло');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, true, 'флаг остался');
+  await b.say('Вечером я читала книгу.');
+  assert.ok(b.sent.some((x) => HELP.test(x)), 'контакты пришли');
+});
+
+test('429: тяжёлый рассказ ещё раз, «Монтирую…» снова 429, но помощь дошла — следующее спокойное сообщение помощи не повторяет', async () => {
+  let k = 0;
+  // 1-й «Монтирую…», 1-я помощь, 2-й «Монтирую…» — 429; остальное доходит
+  const b = bot429((x) => { if (x === TEXT.working || HELP.test(String(x))) { k++; return k <= 3; } return false; });
+  await b.say(HEAVY429);
+  await b.say(HEAVY429);
+  await b.say('Вечером я читала книгу.');
+  const lead = helpMessage('concern').split('\n')[0];
+  assert.equal(b.sent.filter((x) => x.includes(lead)).length, 1, 'помощь — ровно один раз');
+  assert.equal(b.bot.sessions.get(chat.id).helpPending, false);
+});
+
+test('429: два спокойных сообщения подряд, пока помощь не отправлена, — помощь одна', async () => {
+  const b = bot429();
+  await b.say(HEAVY429);
+  await Promise.all([b.say('Вечером я читала книгу.'), b.say('Потом я пила чай.')]);
+  assert.equal(b.sent.filter((x) => HELP.test(x)).length, 1);
+});
+
+// QA PR 62 (bada7f4): спокойное сообщение ждёт отложенную помощь, тем временем /start (с новым согласием или без него)
+// или /delete — старое сообщение в новый цикл не идёт: draft не вызывается, рассказа в сессии нет.
+for (const [name, act, real, CALM = 'Вечером я переставила лампу. Потом я читала книгу.'] of [
+  ['новое согласие', (say) => say('/start'), false],
+  ['/start без нового согласия', (say) => say('/start'), true],
+  ['/delete', (say) => say('/delete'), false],
+  ['новое согласие, короткое сообщение', (say) => say('/start'), false, 'Пила лампу.'], // путь shortText
+]) {
+  test(`QA PR 62 (${name}): отложенная помощь, смена согласия — старое сообщение не идёт в черновик`, async () => {
+    const drafts = [];
+    const sent = [];
+    let fails = 2, release, started = false;
+    const gate = new Promise((r) => { release = r; });
+    const make = real ? realCreateBot : createBot;
+    const bot = make({
+      tg: {
+        send: async (c, t) => {
+          const hit = t === TEXT.working || t === helpMessage('concern'); // экраны согласия тоже упоминают помощь
+          if (hit && fails > 0) { fails--; throw too429(); }
+          if (t === helpMessage('concern') && !started) { started = true; await gate; }
+          sent.push(String(t));
+        },
+        action: async () => {}, answer: async () => {}, fileBuffer: async () => Buffer.from(''), sendVideo: async () => {},
+      },
+      admission: makeAdmission({ perDay: 5 }), safetyCheck: async () => false, checkRetryMs: 0,
+      metrics: { hash: () => 'x', log: async () => {}, forget: async () => {} },
+      draft: (story, o) => { drafts.push(story); return makeDraft(story, { ...o, provider: 'claude', client: fakeModelClient() }); },
+    });
+    const say = (text) => bot.handleUpdate({ message: { chat, text } }).catch(() => {});
+    if (real) await passConsent(bot.handleUpdate, chat, { sessions: () => bot.sessions });
+    await say(HEAVY429);
+    assert.equal(bot.sessions.get(chat.id).helpPending, true);
+    const before = drafts.length;
+    const calm = say(CALM);
+    for (let i = 0; i < 1000 && !started; i++) await new Promise((r) => setImmediate(r));
+    assert.ok(started, 'помощь отправляется');
+    await act(say);
+    const mark = sent.length;
+    release(); await calm;
+    assert.ok(!sent.slice(mark).includes(TEXT.more), 'старое короткое сообщение не получает «подробнее» в новом цикле');
+    assert.equal(drafts.length, before, 'старое сообщение в черновик не пошло');
+    assert.ok(!drafts.some((d) => d.includes('лампу')));
+    const s = bot.sessions.get(chat.id);
+    assert.ok(!s?.story?.includes('лампу'), 'рассказа старого сообщения в сессии нет');
+  });
+}
