@@ -401,6 +401,7 @@ test('QA 22.12: шаблон на сервере теряет правила —
   const r2 = await go({ model: YA, fetchImpl: fakeVllm({ dropSystem: true, onTokenize: (b) => tk.push(b), onRequest: (x) => sent2.push(x) }) });
   assert.equal(r2.stopped, null);
   assert.equal(r2.templateChecks, 2);
+  assert.ok(tk[1] && chats(sent2).length === 64, 'оба вида проверены');
   assert.equal(tk.length, 2);
   assert.equal(chats(sent2).length, 64);
   assert.ok(tk.every((b) => b.add_generation_prompt === true && b.chat_template_kwargs.enable_thinking === false));
@@ -418,4 +419,13 @@ test('QA 22.12: блок встречается дважды, порядок н�
   assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА'], fake('ПРАВИЛА', false))), 'template_check_failed');
   // пробелы и переводы строк шаблона не считаются потерей
   assert.equal(await code(templateCheck(TL, [], {}, ['А  Б\nВ'], viaDetok('<|user|>А Б В'))), null);
+});
+
+test('разбор 549bf5e: шаблон проверки безопасности проверяется до первой генерации, а не после черновика', async () => {
+  const order = [];
+  const base = fakeVllm();
+  const f = async (url, init) => { order.push(String(url).split('/').at(-1)); return base(url, init); };
+  await go({ fetchImpl: f });
+  const firstGen = order.indexOf('completions');
+  assert.equal(order.slice(0, firstGen).filter((x) => x === 'tokenize').length, 2, 'обе проверки шаблона — до первой генерации');
 });

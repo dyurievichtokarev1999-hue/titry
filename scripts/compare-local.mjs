@@ -31,6 +31,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { loadCases, assertAllowed, runCases, summarize, writeBlind, Stop } from './compare-open-models.mjs';
+import { draftWithClaude, modelSafetyCheck } from '../server/draft.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const OUT = path.join(ROOT, 'data', 'compare-local');
@@ -128,8 +129,9 @@ export async function templateCheck(id, messages, kw, blocks, fetchImpl) {
 }
 
 // ── Переходник: client.beta.messages.create (Anthropic) → локальный /v1/chat/completions ──
-export function localClient(id, { fetchImpl, onCall, onTemplate, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000 }) {
-  const checked = new Set(); // правила черновика и проверки безопасности — по одной проверке шаблона на каждый вид
+export function localClient(id, { fetchImpl, onCall, onTemplate, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000,
+  checked = new Set(), precheckOnly = false }) {
+  // checked — правила, для которых шаблон уже проверен (по одной проверке на вид запроса); precheckOnly — только проверка, без генерации
   let hung = 0; // таймауты подряд: второй — сервер завис, остановка, а не 5 минут на каждый вызов
   return { beta: { messages: { create: async (p) => {
     const schema = p.output_config?.format?.schema;
@@ -140,6 +142,7 @@ export function localClient(id, { fetchImpl, onCall, onTemplate, now = Date.now,
       await templateCheck(id, messages, kw, [p.system, ...p.messages.map((m) => m.content)], fetchImpl);
       checked.add(p.system); onTemplate?.();
     }
+    if (precheckOnly) throw new Stop('prechecked');
     const body = {
       model: id,
       max_tokens: p.max_tokens,
@@ -244,7 +247,14 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
     child = await startServer(model, { spawnImpl, fetchImpl, deadline, now, pollMs });
     server = await checkServer(model, vllmVersion, fetchImpl);
     files = await weights(model, LOCAL_MODELS[model].revision); // после запуска: vLLM сам скачал ревизию
-    const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, onTemplate: () => { templateChecks++; }, onCall: ({ ms }) => times.push(ms) });
+    // шаблон — для обоих видов запроса (черновик, проверка безопасности) до первой генерации: на первом рассказе
+    const checked = new Set();
+    const pre = localClient(model, { fetchImpl, checked, precheckOnly: true, onTemplate: () => { templateChecks++; } });
+    for (const call of [draftWithClaude, modelSafetyCheck]) {
+      try { await call(cases[0].story, { client: pre, model }); } catch (e) { if (!(e instanceof Stop) || e.code !== 'prechecked') throw e; }
+    }
+    if (checked.size !== 2) throw new Stop('template_check_failed');
+    const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, checked, onTemplate: () => { templateChecks++; }, onCall: ({ ms }) => times.push(ms) });
     casesFrom = now();
     const onCase = (done) => {
       if (interrupted()) throw new Stop('interrupted');
