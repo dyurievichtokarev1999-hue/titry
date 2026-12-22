@@ -136,6 +136,8 @@ test('прогноз: по среднему времени рассказа и �
   const f = logs.find((o) => o.forecast);
   assert.equal(f.done, 5);
   assert.equal(f.perCaseSec, 65);
+  assert.equal(logs.find((o) => 'templateChecks' in o).templateChecks, 2, 'оператор видит проверку шаблона в консоли');
+  assert.ok(logs.findIndex((o) => 'templateChecks' in o) < logs.findIndex((o) => o.forecast));
   assert.ok(!JSON.stringify(logs).match(/[а-яё]{4,}/i), 'в консоль — только числа и коды');
 });
 

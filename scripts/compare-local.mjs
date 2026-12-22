@@ -254,6 +254,7 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
       try { await call(cases[0].story, { client: pre, model }); } catch (e) { if (!(e instanceof Stop) || e.code !== 'prechecked') throw e; }
     }
     if (checked.size !== 2) throw new Stop('template_check_failed');
+    log({ templateChecks, engineVersion: server.engineVersion }); // условие запуска: 2 — шаблон сохранил правила и рассказ
     const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, checked, onTemplate: () => { templateChecks++; }, onCall: ({ ms }) => times.push(ms) });
     casesFrom = now();
     const onCase = (done) => {
