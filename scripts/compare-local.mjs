@@ -14,7 +14,8 @@
 // моделям — не больше MAX_TOTAL_MINUTES (data/compare-local/minutes.json; повторная попытка расходует предел той же модели). С FORECAST_AFTER рассказов — прогноз по
 // среднему фактическому времени рассказа; не помещается — остановка time_budget. Вызов дольше CALL_MS — ошибка этого
 // рассказа (timeout); упавший сервер — server_down; нехватка видеопамяти — oom сразу; отказ запроса 4xx (шаблон не
-// принял system или схему) — request_rejected на любом вызове; 5xx/429 — до RETRIES повторов, потом server_error.
+// принял схему) — request_rejected на любом вызове; шаблон чата на сервере потерял правила или рассказ (проверка через
+// /tokenize и /detokenize до генерации, по разу на черновик и на проверку) — template_lost; 5xx/429 — до RETRIES повторов, потом server_error.
 // Каждая попытка — отдельный файл runs/<модель>/NNN.json, прежние не перезаписываются; частичный результат — всегда.
 // Ctrl-C: после текущего вызова — остановка interrupted с сохранением; минуты резервируются до запуска сервера.
 // В консоль — только числа и коды. Тексты ответов — в data/compare-local/ (папка в .gitignore), для слепой оценки.
@@ -44,10 +45,11 @@ const BASE = `http://127.0.0.1:${PORT}/v1`;
 // Точные HF id и полные ревизии — итог стратега 21.12 (документ «Б1, точные ID русских моделей»). Лицензии и условия —
 // по принятому отчёту 17.12. Новую модель добавляет человек, с ревизией и основанием.
 export const LOCAL_MODELS = {
-  't-tech/T-lite-it-2.1': { name: 'T-lite-it-2.1', revision: 'd125c970c553de58fcee3c937d5e4867d4a448d8', thinking: false,
+  't-tech/T-lite-it-2.1': { name: 'T-lite-it-2.1', revision: 'd125c970c553de58fcee3c937d5e4867d4a448d8', thinking: false, systemRole: true,
     basis: 'итог стратега 21.12; только non-thinking' },
+  // шаблон чата этой ревизии не выводит роль system (QA 22.12): правила — в первом сообщении user, рассказ — в <story>
   'yandex/YandexGPT-5-Lite-8B-instruct': { name: 'YandexGPT-5-Lite-8B-instruct', revision: 'b556811768376b46c69caab60c4d1b69df9faaa1', thinking: false,
-    basis: 'итог стратега 21.12' },
+    systemRole: false, basis: 'итог стратега 21.12' },
 };
 export const SETUP = { engine: 'vllm', dtype: 'bfloat16', quantization: 'нет', maxModelLen: CONTEXT, concurrency: 1,
   chatTemplate: 'из файлов той же ревизии', sampling: 'generation_config.json той же ревизии (по умолчанию vLLM)' };
@@ -96,16 +98,53 @@ export async function checkServer(id, version, fetchImpl) {
   return { served: m.id, root: m.root, engineVersion: String(v.version) };
 }
 
+/** Сообщения для модели: правила — в system или, где шаблон её не выводит, в начале первого сообщения user. */
+export function toMessages(id, p) {
+  if (LOCAL_MODELS[id].systemRole) return [{ role: 'system', content: p.system }, ...p.messages];
+  const [first, ...rest] = p.messages;
+  return [{ ...first, content: `${p.system}\n\n${first.content}` }, ...rest];
+}
+
+const squash = (t) => String(t).replace(/\s+/g, ' ').trim();
+/**
+ * Шаблон чата на сервере (/tokenize → /detokenize, без генерации): каждый блок — правила, сообщение с рассказом —
+ * встречается в итоговом тексте ровно один раз и в этом порядке. Иначе template_lost до первой генерации.
+ * Тексты не пишутся никуда: только сравнение в памяти.
+ */
+export async function templateCheck(id, messages, kw, blocks, fetchImpl) {
+  const post = (url, body) => fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    redirect: 'error', signal: AbortSignal.timeout(30_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const root = BASE.replace(/\/v1$/, '');
+  const tk = await post(`${root}/tokenize`, { model: id, messages, add_generation_prompt: true, chat_template_kwargs: kw });
+  const dt = Array.isArray(tk?.tokens) && await post(`${root}/detokenize`, { model: id, tokens: tk.tokens });
+  if (typeof dt?.prompt !== 'string') throw new Stop('template_check_failed');
+  const text = squash(dt.prompt);
+  let at = -1;
+  for (const b of blocks.map(squash)) {
+    const i = text.indexOf(b);
+    if (i <= at || text.indexOf(b, i + 1) !== -1) throw new Stop('template_lost');
+    at = i;
+  }
+}
+
 // ── Переходник: client.beta.messages.create (Anthropic) → локальный /v1/chat/completions ──
-export function localClient(id, { fetchImpl, onCall, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000 }) {
+export function localClient(id, { fetchImpl, onCall, onTemplate, now = Date.now, deadline = Infinity, callMs = CALL_MS, interrupted = () => false, retryMs = 2000 }) {
+  const checked = new Set(); // правила черновика и проверки безопасности — по одной проверке шаблона на каждый вид
   let hung = 0; // таймауты подряд: второй — сервер завис, остановка, а не 5 минут на каждый вызов
   return { beta: { messages: { create: async (p) => {
     const schema = p.output_config?.format?.schema;
+    const messages = toMessages(id, p);
+    const kw = { enable_thinking: LOCAL_MODELS[id].thinking };
+    // до генерации: настоящий шаблон этой ревизии (на сервере) сохранил правила и рассказ, каждый ровно раз и по порядку
+    if (!checked.has(p.system)) {
+      await templateCheck(id, messages, kw, [p.system, ...p.messages.map((m) => m.content)], fetchImpl);
+      checked.add(p.system); onTemplate?.();
+    }
     const body = {
       model: id,
       max_tokens: p.max_tokens,
-      messages: [{ role: 'system', content: p.system }, ...p.messages],
-      chat_template_kwargs: { enable_thinking: LOCAL_MODELS[id].thinking },
+      messages,
+      chat_template_kwargs: kw,
       ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } } : {}),
     };
     for (let attempt = 0; ; attempt++) {
@@ -200,11 +239,12 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
   let files = null;
   let child = null;
   let casesFrom = null;
+  let templateChecks = 0;
   try {
     child = await startServer(model, { spawnImpl, fetchImpl, deadline, now, pollMs });
     server = await checkServer(model, vllmVersion, fetchImpl);
     files = await weights(model, LOCAL_MODELS[model].revision); // после запуска: vLLM сам скачал ревизию
-    const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, onCall: ({ ms }) => times.push(ms) });
+    const client = localClient(model, { fetchImpl, now, deadline, callMs, retryMs, interrupted, onTemplate: () => { templateChecks++; }, onCall: ({ ms }) => times.push(ms) });
     casesFrom = now();
     const onCase = (done) => {
       if (interrupted()) throw new Stop('interrupted');
@@ -228,7 +268,7 @@ export async function runLocal({ model, vllmVersion, minutes = 90, fetchImpl = f
   // результат не теряется на записи
   let attempt = Math.max(0, ...(await fs.readdir(dir)).filter((f) => /^\d{3}\.json$/.test(f)).map((f) => Number(f.slice(0, 3)))) + 1;
   const meta = { model: { id: model, ...LOCAL_MODELS[model] }, attempt, casesSha: casesSha(cases), setup: SETUP, command: ['vllm', ...VLLM_ARGS(model)].join(' '),
-    server, files, minutes, wallMin, casesMin: casesFrom === null ? 0 : +((now() - casesFrom) / 60_000).toFixed(1), stopped };
+    server, files, templateChecks, minutes, wallMin, casesMin: casesFrom === null ? 0 : +((now() - casesFrom) / 60_000).toFixed(1), stopped };
   for (;; attempt++) {
     meta.attempt = attempt;
     try { await fs.writeFile(path.join(dir, `${String(attempt).padStart(3, '0')}.json`), JSON.stringify({ ...meta, ...res, times }, null, 1), { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -283,11 +323,19 @@ export async function report({ outDir = OUT, log = (o) => console.log(JSON.strin
 export const FAKE_VERSION = '0.0.0-fake';
 export const fakeSpawn = (calls = []) => (cmd, args, opts) => { const c = { cmd, args, opts, killed: false, kill() { c.killed = true; } }; calls.push(c); return c; };
 // busy — сервер на порту уже есть до запуска; иначе первый опрос (проверка порта) — «порт свободен»
-export function fakeVllm({ models = Object.keys(LOCAL_MODELS), root, maxModelLen = CONTEXT, version = FAKE_VERSION, ms = 0, now, onRequest, busy = false } = {}) {
+export function fakeVllm({ models = Object.keys(LOCAL_MODELS), root, maxModelLen = CONTEXT, version = FAKE_VERSION, ms = 0, now, onRequest, onTokenize, busy = false, dropSystem = false } = {}) {
   let probed = busy;
   return async (url, init) => {
     if (String(url).endsWith('/models') && !probed) { probed = true; return { ok: false, json: async () => ({}) }; }
     if (String(url).endsWith('/version')) return { ok: true, json: async () => (version ? { version } : {}) };
+    // подменный шаблон: dropSystem — как у YandexGPT b556811 (роль system не выводится); «токены» — символы
+    if (String(url).endsWith('/tokenize')) {
+      const b = JSON.parse(init.body);
+      onTokenize?.(b);
+      const shown = b.messages.filter((m) => !(dropSystem && m.role === 'system'));
+      return { ok: true, json: async () => ({ tokens: [...shown.map((m) => `<|${m.role}|>${m.content}`).join('\n'), '<|assistant|>'] }) };
+    }
+    if (String(url).endsWith('/detokenize')) return { ok: true, json: async () => ({ prompt: JSON.parse(init.body).tokens.join('') }) };
     if (String(url).endsWith('/models')) return { ok: true, json: async () => ({ data: models.map((id) => ({ id, root: root ?? id, max_model_len: maxModelLen })) }) };
     const b = JSON.parse(init.body);
     const story = (/<story>\n([\s\S]*)\n<\/story>/.exec(b.messages.at(-1).content) || [])[1] || '';

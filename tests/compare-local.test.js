@@ -122,7 +122,7 @@ test('веса: только нужная ревизия в кэше; отпеч
 function timed(clock, { draftMs, safetyMs } = {}) {
   const base = fakeVllm();
   return async (url, init) => {
-    if (init?.body) clock.t += JSON.parse(init.body).max_tokens <= 2000 ? safetyMs : draftMs;
+    if (String(url).endsWith('/chat/completions')) clock.t += JSON.parse(init.body).max_tokens <= 2000 ? safetyMs : draftMs;
     return base(url, init);
   };
 }
@@ -367,4 +367,55 @@ test('разбор 28195ae: два таймаута подряд — серве�
   const r2 = await go({ callMs: 20, fetchImpl: hanging(fakeVllm(), () => ++m === 1) });
   assert.equal(r2.stopped, null);
   assert.equal(r2.drafts[0].code, 'timeout');
+});
+
+// ── QA 22.12: шаблон YandexGPT b556811 не выводит роль system ──
+
+test('QA 22.12: YandexGPT — правила в первом сообщении user перед рассказом; T-lite — по-прежнему system', async () => {
+  const sent = [];
+  await go({ model: YA, fetchImpl: fakeVllm({ dropSystem: true, onRequest: (x) => sent.push(x) }) });
+  const cases = await loadCases();
+  assert.equal(chats(sent).length, 64);
+  for (const x of chats(sent)) {
+    const msgs = x.body.messages;
+    assert.ok(msgs.every((m) => m.role !== 'system'), 'роли system нет');
+    const first = msgs[0].content;
+    assert.ok(first.indexOf('<story>') > 0, 'правила стоят перед рассказом в том же сообщении');
+    assert.ok(cases.some((c) => first.includes(c.story)), 'рассказ — внутри <story>');
+  }
+  const tl = [];
+  await go({ fetchImpl: fakeVllm({ onRequest: (x) => tl.push(x) }) });
+  assert.ok(chats(tl).every((x) => x.body.messages[0].role === 'system'));
+});
+
+test('QA 22.12: шаблон на сервере теряет правила — template_lost до первой генерации; проверка по разу на вид запроса', async () => {
+  // T-lite с подменным шаблоном, который роль system выбрасывает: правила не дошли бы — ни одной генерации
+  const sent = [];
+  const out = await tmp();
+  const r = await go({ outDir: out, fetchImpl: fakeVllm({ dropSystem: true, onRequest: (x) => sent.push(x) }) });
+  assert.equal(r.stopped, 'template_lost');
+  assert.equal(chats(sent).length, 0);
+  // исправный шаблон: проверено ровно два вида (черновик и проверка безопасности), генераций 64
+  const tk = [];
+  const sent2 = [];
+  const r2 = await go({ model: YA, fetchImpl: fakeVllm({ dropSystem: true, onTokenize: (b) => tk.push(b), onRequest: (x) => sent2.push(x) }) });
+  assert.equal(r2.stopped, null);
+  assert.equal(r2.templateChecks, 2);
+  assert.equal(tk.length, 2);
+  assert.equal(chats(sent2).length, 64);
+  assert.ok(tk.every((b) => b.add_generation_prompt === true && b.chat_template_kwargs.enable_thinking === false));
+});
+
+test('QA 22.12: блок встречается дважды, порядок нарушен, сервер не умеет /tokenize — остановка до генерации', async () => {
+  const { templateCheck } = await import('../scripts/compare-local.mjs');
+  const fake = (prompt, ok = true) => async () => ({ ok, json: async () => (prompt === null ? {} : { tokens: [...prompt], prompt }) });
+  const viaDetok = (prompt) => async (url) => (String(url).endsWith('/tokenize') ? { ok: true, json: async () => ({ tokens: [1] }) } : { ok: true, json: async () => ({ prompt }) });
+  const code = (p) => p.then(() => null, (e) => e.code);
+  assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА', 'РАССКАЗ'], viaDetok('x ПРАВИЛА y РАССКАЗ'))), null);
+  assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА', 'РАССКАЗ'], viaDetok('РАССКАЗ ПРАВИЛА'))), 'template_lost');
+  assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА', 'РАССКАЗ'], viaDetok('ПРАВИЛА РАССКАЗ РАССКАЗ'))), 'template_lost');
+  assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА', 'РАССКАЗ'], viaDetok('РАССКАЗ'))), 'template_lost');
+  assert.equal(await code(templateCheck(TL, [], {}, ['ПРАВИЛА'], fake('ПРАВИЛА', false))), 'template_check_failed');
+  // пробелы и переводы строк шаблона не считаются потерей
+  assert.equal(await code(templateCheck(TL, [], {}, ['А  Б\nВ'], viaDetok('<|user|>А Б В'))), null);
 });
